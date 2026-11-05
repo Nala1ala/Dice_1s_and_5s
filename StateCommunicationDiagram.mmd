@@ -1,0 +1,28 @@
+---
+config:
+  layout: elk
+---
+stateDiagram-v2
+    direction LR
+        [*] --> Connected: TCP spojení navázáno
+        Connected --> Lobby: ConnectRequest
+        Connected --> Disconnected: Error/Nepovolený přístup
+        Lobby --> Lobby: ListRoomsRequest
+        Lobby --> Waiting_In_Room: JoinRoomRequest/CreateRoomRequest
+        Lobby --> Disconnected: TCP Close
+        Waiting_In_Room --> Lobby: LeaveRoomRequest
+        Waiting_In_Room --> Playing_My_Turn: StartGame (já jsem aktivní hráč)
+        Waiting_In_Room --> Playing_Opponent_Turn: StartGame (oponent je aktivní hráč)
+        Playing_My_Turn --> Playing_My_Turn: RollDiceRequest
+        Playing_My_Turn --> Playing_Opponent_Turn: EndTurnRequest/RolledDice (žádná bodovaná kostka)
+        Playing_My_Turn --> Temporarily_Disconnected: Chyba spojení
+        Playing_My_Turn --> Game_Over: GameOver (dosažení vítězného skóre)
+        Playing_Opponent_Turn --> Game_Over: GameOver
+        Playing_Opponent_Turn --> Playing_My_Turn: ChangeTurn
+        Playing_Opponent_Turn --> Temporarily_Disconnected: Chyba spojení
+        Temporarily_Disconnected --> Playing_My_Turn: ReconnectRequest
+        Temporarily_Disconnected --> Playing_Opponent_Turn: ReconnectRequest
+        Temporarily_Disconnected --> Disconnected: Timeout
+        Game_Over --> Lobby: LeaveRoomRequest
+        Game_Over --> Disconnected: DisconnectRequest
+        Disconnected --> [*]: TCP spojení ukončeno

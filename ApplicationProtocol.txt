@@ -1,0 +1,107 @@
+Message ::= SEQUENCE {
+	header	Header,
+	payload	Payload OPTIONAL,
+	footer UTF8String -- ukončovací znak ('\n')
+}
+
+Header ::= SEQUENCE {
+	messageType	UTF8String -- identifikátor operace (CONNECT_REQ, CONNECT_OK, ROLL_DICE_REQ, ...)
+}
+
+Payload ::= CHOICE {
+	connectRequest	ConnectReqPayload,
+	connectConfirmation	ConnectOkPayload,
+	reconnectRequest	ReconnectReqPayload,
+	reconnectConfirmation	ReconnectOkPayload,
+	listOfRooms	ListOfRoomsPayload,
+	joinRoomRequest	JoinRoomReqPayload,
+	createRoomRequest	CreateRoomReqPayload,
+	createRoomConfirmation	CreateRoomOkPayload,
+	startGame	StartGamePayload,
+	rollDiceRequest	RollDiceReqPayload,
+	rolledDice	RolledDicePayload,
+	endTurnRequest	EndTurnReqPayload,
+	changeTurn	ChangeTurnPayload,
+	gameOver	GameOverPayload,
+	playerStatus	PlayerStatusPayload,
+	error	ErrorPayload
+}
+
+ConnectReqPayload ::= SEQUENCE {
+	username	UTF8String
+}
+
+ConnectOkPayload ::= SEQUENCE {
+	playerId	INTEGER,
+	sessionKey	UTF8String
+}
+
+ReconnectReqPayload ::= SEQUENCE {
+	playerId	INTEGER,
+	sessionKey	UTF8String
+}
+
+ReconnectOkPayload ::= SEQUENCE {
+	roomId	INTEGER,
+	gameStateRecovery	UTF8String
+}
+
+ListOfRoomsPayload ::= SEQUENCE {
+	roomDescriptions	UTF8String	-- RoomDescription poskládané za sebe s oddělovačem
+}
+
+JoinRoomReqPayload ::= SEQUENCE {
+	roomId	INTEGER
+}
+
+CreateRoomReqPayload ::= SEQUENCE {
+	roomName	UTF8String,
+	capacity	INTEGER,
+	scoreLimit	INTEGER
+}
+
+CreateRoomOkPayload ::= SEQUENCE {
+	roomId	INTEGER
+}
+
+StartGamePayload ::= SEQUENCE {
+	activePlayerId	INTEGER,
+	playerDescriptions	UTF8String	-- <playerId>:<username> poskládané za sebe s oddělovačem
+}
+
+RollDiceReqPayload ::= SEQUENCE {
+	diceToRollMask	UTF8String	-- př. 010011 pro hod první, třetí a čtvrtou kostkou
+}
+
+RolledDicePayload ::= SEQUENCE {
+	playerId	INTEGER,
+	rolledValues	UTF8String,	-- př. 2,1,4,4,3,6
+	turnScore	INTEGER,
+	busted	BOOLEAN,
+	canRoll	BOOLEAN
+}
+
+EndTurnReqPayload ::= SEQUENCE {
+	diceToKeepMask	UTF8String	-- př. 101000 pro započtení bodů z první a třetí kostky k již získaným bodům z ostatních kostek během tahu a jeho
+									ukončení
+}
+
+ChangeTurnPayload ::= SEQUENCE {
+	activePlayerId INTEGER,
+	playerScores	UTF8String	-- <playerId>:<playerScore> poskládané za sebe s oddělovačem
+}
+
+GameOverPayload ::= SEQUENCE {
+	winnerId	INTEGER,
+	finalScores	UTF8String	-- <playerId>:<playerScore> poskládané za sebe s oddělovačem
+}
+
+PlayerStatusPayload ::= SEQUENCE {
+	playerId	INTEGER,
+	status	UTF8String	-- př. SHORT_DISCONNECT, LONG_DISCONNECT, ...
+}
+
+ErrorPayload ::= SEQUENCE {
+	code	INTEGER,
+	messageType UTF8String
+}
