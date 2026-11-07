@@ -55,7 +55,6 @@ JoinRoomReqPayload ::= SEQUENCE {
 }
 
 CreateRoomReqPayload ::= SEQUENCE {
-	roomName	UTF8String,
 	capacity	INTEGER,
 	scoreLimit	INTEGER
 }
