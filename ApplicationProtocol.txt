@@ -104,3 +104,11 @@ ErrorPayload ::= SEQUENCE {
 	code	INTEGER,
 	messageType UTF8String
 }
+
+RoomDescription ::= SEQUENCE {
+    roomId         INTEGER,
+    capacity       INTEGER,
+	scoreLimit	   INTEGER,
+    currentPlayers INTEGER (0..6),
+    playing 	   BOOLEAN
+}

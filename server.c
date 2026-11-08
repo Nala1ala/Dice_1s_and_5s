@@ -35,8 +35,7 @@ Room *new_room(int capacity, int score_limit) {
   room = malloc(sizeof(Room));
   room->capacity = capacity;
   room->score_limit = score_limit;
-  room->playing = 0;
-  room->room_id = ROOM_COUNT++;
+  room->playing = false;
   return room;
 }
 
@@ -71,7 +70,13 @@ ServerContext *new_server_context(int max_players, int max_rooms) {
 
 char *build_message(MessageType type, const char *payload) {
   static char message[256];
-  snprintf(message, sizeof(message), "%s|%s\n", message_str[type], payload);
+
+  if (strlen(payload) == 0) {
+    snprintf(message, sizeof(message), "%s|%s\n", message_str[type]);
+  } else {
+    snprintf(message, sizeof(message), "%s|%s\n", message_str[type], payload);
+  }
+  
   return message;
 }
 
@@ -83,7 +88,8 @@ int process_client_event(Player *player, Event event) {
                player->state, event);
         char *payload;
         sprintf(payload, "%d|Invalid transition", ERR_INVALID_TRANSITION);
-        send(player->socket, build_message(MSG_ERROR, payload), strlen(build_message(MSG_ERROR, payload)), 0);
+        char *message = build_message(MSG_ERROR, payload);
+        send(player->socket, message, strlen(message), 0);
         close(player->socket);
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_TRANSITION;

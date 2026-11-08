@@ -129,8 +129,8 @@ State transitions[STATES_COUNT][EVENTS_COUNT] = {
   [ST_PLAYER_PASSIVE][EV_GAME_OVER] = ST_GAME_OVER,
   [ST_PLAYER_PASSIVE][EV_CONNECTION_LOST] = ST_TEMPORARILY_DISCONNECTED,
   [ST_GAME_OVER][EV_LEAVE_ROOM_REQ] = ST_LOBBY,
-  [ST_TEMPORARILY_DISCONNECTED][EV_RECONNECT_REQ] = ST_PLAYER_PASSIVE,
   [ST_TEMPORARILY_DISCONNECTED][EV_RECONNECT_REQ] = ST_PLAYER_ACTIVE,
+  [ST_TEMPORARILY_DISCONNECTED][EV_RECONNECT_REQ] = ST_PLAYER_PASSIVE,
   [ST_TEMPORARILY_DISCONNECTED][EV_TIMEOUT] = ST_DISCONNECTED,
 };
 
@@ -152,18 +152,19 @@ typedef struct {
 
 typedef struct {
   int room_id;
-  bool playing;
+  bool playing = -1;
   int capacity;
   int score_limit;
-  Player players[6];
+  Player *players[6];
   int player_count = 0;
+  int active_player;
 } Room;
 
 typedef struct {
     int max_players;       
     int max_rooms;         
-    Player *players;       
-    Room *rooms;
+    Player **players;       
+    Room **rooms;
     player_count = 0;
     room_count = 1;       
 } ServerContext;
@@ -178,25 +179,24 @@ typedef struct {
 
 CommandDefinition command_table[] = {
     [MSG_CONNECT_REQ] = { "CONNECT_REQ", true, handle_connect_req },
-    [MSG_CONNECT_OK] = { "CONNECT_OK", false, NULL },
+    [MSG_CONNECT_OK] = { "CONNECT_OK", true, NULL },
     [MSG_LIST_ROOMS_REQ] = { "LIST_ROOMS_REQ", false, handle_list_rooms_req },
-    [MSG_LIST_ROOMS_RESP] = { "LIST_ROOMS_RESP", false, NULL },
+    [MSG_LIST_ROOMS_RESP] = { "LIST_ROOMS_RESP", true, NULL },
     [MSG_JOIN_ROOM_REQ] = { "JOIN_ROOM_REQ", true, handle_join_room_req },
     [MSG_JOIN_ROOM_OK] = { "JOIN_ROOM_OK", false, NULL },
     [MSG_CREATE_ROOM_REQ] = { "CREATE_ROOM_REQ", true, handle_create_room_req },
     [MSG_CREATE_ROOM_OK] = { "CREATE_ROOM_OK", false, NULL },
     [MSG_LEAVE_ROOM_REQ] = { "LEAVE_ROOM_REQ", false, handle_leave_room_req },
     [MSG_LEAVE_ROOM_OK] = { "LEAVE_ROOM_OK", false, NULL },
-    [MSG_START_GAME] = { "START_GAME", false, NULL },
+    [MSG_START_GAME] = { "START_GAME", true, NULL },
     [MSG_ROLL_DICE_REQ] = { "ROLL_DICE_REQ", true, handle_roll_dice_req },
-    [MSG_ROLL_DICE_RESP] = { "ROLL_DICE_RESP", false, NULL },
-    [MSG_CHANGE_TURN] = { "CHANGE_TURN", false, NULL },
+    [MSG_CHANGE_TURN] = { "CHANGE_TURN", true, NULL },
     [MSG_END_TURN_REQ] = { "END_TURN_REQ", true, handle_end_turn_req },
     [MSG_END_TURN_OK] = { "END_TURN_OK", false, NULL },
-    [MSG_ROLLED_DICE] = { "ROLLED_DICE", false, NULL },
+    [MSG_ROLLED_DICE] = { "ROLLED_DICE", true, NULL },
     [MSG_RECONNECT_REQ] = { "RECONNECT_REQ", true, handle_reconnect_req },
-    [MSG_RECONNECT_OK] = { "RECONNECT_OK", false, NULL },
-    [MSG_GAME_OVER] = { "GAME_OVER", false, NULL },
+    [MSG_RECONNECT_OK] = { "RECONNECT_OK", true, NULL },
+    [MSG_GAME_OVER] = { "GAME_OVER", true, NULL },
     [MSG_DISCONNECT_REQ] = { "DISCONNECT_REQ", true, handle_disconnect_req },
     [MSG_DISCONNECT_OK] = { "DISCONNECT_OK", false, NULL }
 };
