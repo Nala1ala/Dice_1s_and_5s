@@ -48,14 +48,16 @@ char *generate_session_key() {
   return key;
 }
 
-Player *new_player(int socket) {
+Player *new_player(int socket, int id) {
   Player *player;
   player = malloc(sizeof(Player));
   player->socket = socket;
   player->state = ST_CONNECTED;
   snprintf(player->session_key, sizeof(player->session_key), "%s", generate_session_key());
   player->score = 0;
-  player->id = PLAYER_COUNT++;
+  player->id = id;
+  player->buffer_length = 0;
+  memset(player->buffer, 0, MAX_BUFFER_SIZE);
   return player;
 }
 
@@ -101,6 +103,7 @@ int process_client_event(Player *player, Event event) {
 
 int parse_message_type(const char *message, MessageType *type, char *payload) {
     char *delimiter = strchr(message, '|');
+    int type_length;
 
     if (delimiter) {
         type_length = delimiter - message;
@@ -125,7 +128,7 @@ int parse_message_type(const char *message, MessageType *type, char *payload) {
     return ERR_INVALID_MESSAGE; // Unknown message type
 }
 
-int handle_message(Player *player, const char *message) {
+int handle_message(ServerContext *ctx, Player *player, const char *message) {
     MessageType type;
     char payload[256] = {0};
     
@@ -144,7 +147,7 @@ int handle_message(Player *player, const char *message) {
         return ERR_INVALID_MESSAGE; // Handler not implemented
     }
     
-    return command_table[type].handler_func(player, payload);
+    return command_table[type].handler_func(ctx, player, payload);
 }
 
 int receive_data(Player *player) {
@@ -176,7 +179,7 @@ int receive_data(Player *player) {
 
 char* extract_message(Player *player) {
     // Najdeme první výskyt znaku nového řádku
-    char *newline_ptr = strchr(player->buffer, '\n');
+    char *newline_ptr = strchr(player->message_buffer, '\n');
     
     if (newline_ptr == NULL) {
         // Zpráva ještě nedorazila celá (nebo je buffer prázdný).
@@ -188,23 +191,32 @@ char* extract_message(Player *player) {
     *newline_ptr = '\0';
     
     // Vytvoříme kopii izolované zprávy
-    char *extracted_msg = strdup(player->buffer);
+    char *extracted_msg = strdup(player->message_buffer);
     
     // Spočítáme velikost extrahované zprávy (včetně původního '\n')
-    int message_size = (newline_ptr - player->buffer) + 1;
+    int message_size = (newline_ptr - player->message_buffer) + 1;
     int remaining_bytes = player->buffer_length - message_size;
     
     // Pokud v bufferu zůstala další data (např. klient poslal dvě zprávy rychle za sebou),
     // přesuneme je na začátek bufferu.
     if (remaining_bytes > 0) {
-        memmove(player->buffer, newline_ptr + 1, remaining_bytes);
+        memmove(player->message_buffer, newline_ptr + 1, remaining_bytes);
     }
     
     // Aktualizujeme délku bufferu
     player->buffer_length = remaining_bytes;
-    player->buffer[player->buffer_length] = '\0';
+    player->message_buffer[player->buffer_length] = '\0';
     
     return extracted_msg;
+}
+
+Player* get_player_by_fd(ServerContext *ctx, int fd) {
+    for (int i = 0; i < ctx->max_players; i++) {
+        if (ctx->players[i] != NULL && ctx->players[i]->socket_fd == fd) {
+            return ctx->players[i];
+        }
+    }
+    return NULL;
 }
 
 int main_1() {
@@ -243,6 +255,8 @@ int main_1() {
 }
 
 int main_2(int, char**) {
+    int max_players = 32, max_rooms = 8;
+    ServerContext svctx = new_server_context(max_players, max_rooms);
 
     // vytvorime socket (pozadame system o jeho vytvreni)
     // AF_INET = IPv4, SOCK_STREAM = TCP (streamovane sluzby), 0 = vychozi protokol
@@ -322,28 +336,59 @@ int main_2(int, char**) {
                         exit(EXIT_FAILURE);
                     }
 
+                    int id;
+                    for (int i = 0; i < svctx.max_players; i++) {
+                        if (svctx.players[i] == NULL) {
+                            id = i;
+                            break;
+                        }
+
+                        if ((svctx.players[i])->state == ST_DISCONNECTED) {
+                            remove_player_from_context(svctx, svctx.players[i]);
+                            id = i;
+                            break;
+                        }
+                    }
+
+                    Player *player = new_player(client_skt, id);
+                    svctx.players[id] = player;
+                    if(!player) close(client_skt);
+
                     // pridame novy socket klienta do epollu
                     event.data.fd = client_skt;
-                    event.events = EPOLLIN;
+                    event.events = EPOLLIN | EPOLLRDHUP;
                     if (epoll_ctl(efd, EPOLL_CTL_ADD, client_skt, &event) == -1) {
                         perror("epoll_ctl");
                         exit(EXIT_FAILURE);
                     }
                 } else {
                     // prijmeme data od klienta
-                    char buffer;
-                    int result = recv(events[i].data.fd, &buffer, 1, 0);
+                    Player *player = get_player_by_fd(ctx, active_fd);
+                    if (player == NULL) continue;
 
-                    if (result <= 0) {
-                        // klient uzavrel spojeni nebo nastala chyba (vypadek, ...)
-                        printf("Client disconnected (socket %d)\n", events[i].data.fd);
-                        close(events[i].data.fd);
+                    // Odhalení výpadku spojení na úrovni TCP
+                    if (events[i].events & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) {
+                        epoll_ctl(epoll_fd, EPOLL_CTL_DEL, active_fd, NULL);
+                        remove_player_from_context(ctx, player); // Uklidí a zavře socket
+                        continue;
+                    }
 
-                        // epoll odstrani socket klienta pri volani close automaticky
-                    } else {
-                        printf("Received: %c\n", buffer);
-                        buffer = 'Z' - (buffer - 'A');
-                        send(events[i].data.fd, &buffer, 1, 0);
+                    // Příchozí data k přečtení
+                    if (events[i].events & EPOLLIN) {
+                        int bytes = receive_data(player);
+                        
+                        if (bytes <= 0) {
+                            // Čisté odpojení nebo chyba při čtení
+                            epoll_ctl(epoll_fd, EPOLL_CTL_DEL, active_fd, NULL);
+                            remove_player_from_context(ctx, player);
+                        } else {
+                            // Zpracování kompletních zpráv
+                            char *msg;
+                            while ((msg = extract_message(player)) != NULL) {
+                                handle_message(ctx, player, msg);
+                                free(msg); // extract_message vrací strdup, nutno uvolnit!
+                            }
+                        }
                     }
                 }
             }

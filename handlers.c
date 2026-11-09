@@ -295,8 +295,9 @@ int find_empty_slot_in_room(ServerContext *ctx, Room *room) {
         if ((room->players[i])->state == ST_DISCONNECTED) {
             (room->players[i])->room_id = -1;
             room->player_count--;
+            Player *dead = room->players[i];
             room->players[i] = NULL;
-            remove_player_from_context(ctx, room->players[i]);
+            remove_player_from_context(ctx, dead);
             return i;
         }
     }
