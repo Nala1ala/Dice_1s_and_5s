@@ -4,102 +4,18 @@
 #include <sys/socket.h> // socket, bind, listen, accept, send, recv
 #include <unistd.h>     // close
 #include <string.h>     // memset
+#include <sys/select.h> // select
 #include <sys/epoll.h>  // epoll_create1, epoll_ctl, epoll_even
+#include <errno.h>
 
-#include "handlers.h"
 #include "server_structs.h"
+#include "handlers.h"
 
 #define BIND_ADDRESS "127.0.0.1"
 #define BIND_PORT 10000
 
 int PLAYER_COUNT = 0;
 int ROOM_COUNT = 1; // room id 0 = Lobby
-
-
-void print_states(){
-  for (int i=0; i<STATES_COUNT;i++){
-    printf("State: %s(%d)\n", state_str[i], i);
-  }
-}
-
-void print_state(State state){
-  printf("%s\n", state_str[state]);
-}
-
-int allowed_transition(State state, Event event) {
-  return transitions[state][event];
-}
-
-Room *new_room(int capacity, int score_limit) {
-  Room *room;
-  room = malloc(sizeof(Room));
-  room->capacity = capacity;
-  room->score_limit = score_limit;
-  room->playing = false;
-  return room;
-}
-
-char *generate_session_key() {
-  static char key[32];
-  for (int i = 0; i < sizeof(key) - 1; i++) {
-    key[i] = 'A' + (rand() % 26);
-  }
-  key[sizeof(key) - 1] = '\0';
-  return key;
-}
-
-Player *new_player(int socket, int id) {
-  Player *player;
-  player = malloc(sizeof(Player));
-  player->socket = socket;
-  player->state = ST_CONNECTED;
-  snprintf(player->session_key, sizeof(player->session_key), "%s", generate_session_key());
-  player->score = 0;
-  player->id = id;
-  player->buffer_length = 0;
-  memset(player->buffer, 0, MAX_BUFFER_SIZE);
-  return player;
-}
-
-ServerContext *new_server_context(int max_players, int max_rooms) {
-    ServerContext *context = malloc(sizeof(ServerContext));
-    context->max_players = max_players;
-    context->max_rooms = max_rooms;
-    context->players = calloc(max_players, sizeof(Player));
-    context->rooms = calloc(max_rooms, sizeof(Room));
-    return context;
-}
-
-char *build_message(MessageType type, const char *payload) {
-  static char message[256];
-
-  if (strlen(payload) == 0) {
-    snprintf(message, sizeof(message), "%s|%s\n", message_str[type]);
-  } else {
-    snprintf(message, sizeof(message), "%s|%s\n", message_str[type], payload);
-  }
-  
-  return message;
-}
-
-int process_client_event(Player *player, Event event) {
-    State next_state = allowed_transition(player->state, event);
-    
-    if (next_state == ST_NOT_ALLOWED) {
-        printf("ERROR: Invalid transition from state %d with event %d. Disconnecting client.\n",
-               player->state, event);
-        char *payload;
-        sprintf(payload, "%d|Invalid transition", ERR_INVALID_TRANSITION);
-        char *message = build_message(MSG_ERROR, payload);
-        send(player->socket, message, strlen(message), 0);
-        close(player->socket);
-        player->state = ST_DISCONNECTED;
-        return ERR_INVALID_TRANSITION;
-    }
-    
-    player->state = next_state;
-    return ERR_NONE;
-}
 
 int parse_message_type(const char *message, MessageType *type, char *payload) {
     char *delimiter = strchr(message, '|');
@@ -137,7 +53,7 @@ int handle_message(ServerContext *ctx, Player *player, const char *message) {
         return ERR_INVALID_MESSAGE; // Unknown message type
     }
 
-    if (command_table[type].payload_required && strlen(payload) == 0) {
+    if (command_table[type].requires_payload && strlen(payload) == 0) {
         printf("ERROR: Message type '%s' requires a payload, but none was provided.\n", command_table[type].command_str);
         return ERR_INVALID_MESSAGE; // Payload required but not provided
     }
@@ -151,7 +67,7 @@ int handle_message(ServerContext *ctx, Player *player, const char *message) {
 }
 
 int receive_data(Player *player) {
-    int free_space = MAX_BUFFER_SIZE - player->buffer_length - 1;
+    int free_space = BUFFER_SIZE - player->buffer_length - 1;
     
     // Ochrana proti přetečení bufferu (Buffer Overflow)
     if (free_space <= 0) {
@@ -212,190 +128,171 @@ char* extract_message(Player *player) {
 
 Player* get_player_by_fd(ServerContext *ctx, int fd) {
     for (int i = 0; i < ctx->max_players; i++) {
-        if (ctx->players[i] != NULL && ctx->players[i]->socket_fd == fd) {
+        if (ctx->players[i] != NULL && ctx->players[i]->socket == fd) {
             return ctx->players[i];
         }
     }
     return NULL;
 }
 
-int main_1() {
-  Room *room;
-
-  printf("Allowed states:\n");
-  print_states();
-
-  room = new_room(6, 100);
-  printf("Current game state: ");
-  print_state(game->state);
-
-  printf("Transition: %s -> %s (%d)\n", \
-    state_str[game->state], \
-    event_str[EV_PAUSE], \
-    allowed_transition(game->state, EV_PAUSE));
-
-  if (allowed_transition(game->state, EV_PAUSE) != ST_NOT_ALLOWED)
-    game->state = allowed_transition(game->state, EV_PAUSE);
-
-  printf("Curent game state: ");
-  print_state(game->state);
-
-  printf("Transition: %s -> %s (%d)\n", \
-    state_str[game->state], \
-    event_str[EV_WAIT], \
-    allowed_transition(game->state, EV_WAIT));
-
-  if (allowed_transition(game->state, EV_WAIT) != ST_NOT_ALLOWED)
-    game->state = allowed_transition(game->state, EV_WAIT);
-
-  printf("Curent game state: ");
-  print_state(game->state);
-
-  return 0;
-}
-
-int main_2(int, char**) {
+int main(int, char**) {
     int max_players = 32, max_rooms = 8;
-    ServerContext svctx = new_server_context(max_players, max_rooms);
+    ServerContext *ctx = new_server_context(max_players, max_rooms);
+    if (!ctx) {
+        fprintf(stderr, "Failed to initialize server context.\n");
+        return EXIT_FAILURE;
+    }
 
-    // vytvorime socket (pozadame system o jeho vytvreni)
-    // AF_INET = IPv4, SOCK_STREAM = TCP (streamovane sluzby), 0 = vychozi protokol
-    int skt = socket(AF_INET, SOCK_STREAM, 0);
-    if (skt < 0) {
+    int server_skt = socket(AF_INET, SOCK_STREAM, 0);
+    if (server_skt < 0) {
         perror("socket");
         exit(EXIT_FAILURE);
     }
 
-    // pripravime strukturu s adresou, na ktere chceme naslouchat
+    int optval = 1;
+    if (setsockopt(server_skt, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval)) < 0) {
+        perror("setsockopt");
+        exit(EXIT_FAILURE);
+    }
+
     struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(BIND_PORT); // htons = host to network short (prevedeni portu do sitove endianity - big-endian)
-    // inet_pton = prevedeni IP adresy z textove podoby do binarni podoby
+    addr.sin_port = htons(BIND_PORT);
+    
     if (inet_pton(AF_INET, BIND_ADDRESS, &addr.sin_addr) <= 0) {
         perror("inet_pton");
         exit(EXIT_FAILURE);
     }
 
-    int optval = 1;
-    // nastaveni socketu, aby se po zavreni socketu uvolnila adresa a port, na kterych naslouchal (jinak by se muselo pockat, nez by je system uvolnil)
-    if (setsockopt(skt, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval)) < 0) {
-        perror("setsockopt");
-        exit(EXIT_FAILURE);
-    }
-
-    // priradime socketu adresu, na ktere chceme naslouchat
-    // pozor, jeste neposlouchame, tady jen "svazeme" socket s adresou
-    if (bind(skt, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+    if (bind(server_skt, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
         perror("bind");
         exit(EXIT_FAILURE);
     }
 
-    // zacneme naslouchat na socketu, ktery jsme si vytvorili a svazali s adresou
-    // toto vytvori i frontu prichozich spojeni (druhy parametr, zde 5) - kolik spojeni muze cekat, nez je server ochoten je prijmout (accept)
-    if (listen(skt, 5) < 0) {
+    if (listen(server_skt, 5) < 0) {
         perror("listen");
         exit(EXIT_FAILURE);
     }
 
     printf("Listening on %s:%d\n", BIND_ADDRESS, BIND_PORT);
 
-    int efd;
-    struct epoll_event event;
-    struct epoll_event *events;
-
-    efd = epoll_create1(0);
-    if (efd == -1) {
-        perror("epoll_create1");
-        exit(EXIT_FAILURE);
-    }
-
-    event.data.fd = skt;
-    event.events = EPOLLIN;
-    if (epoll_ctl(efd, EPOLL_CTL_ADD, skt, &event) == -1) {
-        perror("epoll_ctl");
-        exit(EXIT_FAILURE);
-    }
-
-    events = calloc(16, sizeof(event)); // staticke pole pro 16 socketu (1 server + 15 klientu)
+    fd_set readfds;
 
     while (1) {
+        FD_ZERO(&readfds);
+        
+        // Vzdy pridame naslouchaci socket
+        FD_SET(server_skt, &readfds);
+        int max_fd = server_skt;
 
-        int n = epoll_wait(efd, events, 16, -1); // ceka na udalosti na socketu, -1 = ceka donekonecna; vraci pocet socketu, na kterych doslo k udalosti (max 16); narozdil od poll() je epoll_wait() efektivnejsi pri velkem poctu socketu, protoze neprochazi cele pole socketu, ale jen ty, na kterych doslo k udalosti
-        if (n == -1) {
-            perror("epoll_wait");
-            exit(EXIT_FAILURE);
+        // Pridame do mnoziny vsechny aktivni klientske sockety
+        for (int i = 0; i < ctx->max_players; i++) {
+            Player *p = ctx->players[i];
+            // Hráč existuje a má platný socket
+            if (p != NULL && p->socket > 0) {
+                FD_SET(p->socket, &readfds);
+                if (p->socket > max_fd) {
+                    max_fd = p->socket;
+                }
+            }
         }
 
-        for (int i = 0; i < n; i++) {
-            if (events[i].events & EPOLLIN) {
-                if (events[i].data.fd == skt) {
-                    // prijmeme spojeni od klienta
-                    int client_skt = accept(skt, NULL, NULL);
-                    if (client_skt < 0) {
-                        perror("accept");
-                        exit(EXIT_FAILURE);
-                    }
+        // Cekame na udalost (nekonecny timeout)
+        int activity = select(max_fd + 1, &readfds, NULL, NULL, NULL);
+        
+        if (activity < 0 && errno != EINTR) { // EINTR = preruseni signalem, to obvykle ignorujeme
+            perror("select");
+            break; 
+        }
 
-                    int id;
-                    for (int i = 0; i < svctx.max_players; i++) {
-                        if (svctx.players[i] == NULL) {
-                            id = i;
-                            break;
-                        }
+        if (FD_ISSET(server_skt, &readfds)) {
+            struct sockaddr_in client_addr;
+            socklen_t client_len = sizeof(client_addr);
+            int client_skt = accept(server_skt, (struct sockaddr*)&client_addr, &client_len);
+            
+            if (client_skt < 0) {
+                perror("accept");
+                continue; // Pokracujeme dal
+            }
 
-                        if ((svctx.players[i])->state == ST_DISCONNECTED) {
-                            remove_player_from_context(svctx, svctx.players[i]);
-                            id = i;
-                            break;
-                        }
-                    }
+            printf("Novy klient pripojen (FD %d).\n", client_skt);
 
-                    Player *player = new_player(client_skt, id);
-                    svctx.players[id] = player;
-                    if(!player) close(client_skt);
+            // Hledame volne misto v poli pro noveho hrace
+            int id = -1;
+            for (int i = 0; i < ctx->max_players; i++) {
+                // Volny slot (zcela cisty)
+                if (ctx->players[i] == NULL) {
+                    id = i;
+                    break;
+                }
+                
+                // Misto blokovane "mrtvym" hracem (napr. tenz co to vzdal a neni ve hre)
+                if (ctx->players[i]->state == ST_DISCONNECTED) {
+                    remove_player_from_context(ctx, ctx->players[i]);
+                    id = i;
+                    break;
+                }
+            }
 
-                    // pridame novy socket klienta do epollu
-                    event.data.fd = client_skt;
-                    event.events = EPOLLIN | EPOLLRDHUP;
-                    if (epoll_ctl(efd, EPOLL_CTL_ADD, client_skt, &event) == -1) {
-                        perror("epoll_ctl");
-                        exit(EXIT_FAILURE);
+            if (id != -1) {
+                Player *new_p = new_player(client_skt, id);
+                if (new_p) {
+                    ctx->players[id] = new_p;
+                    ctx->player_count++;
+                    // Uvodni handshake muzete volat rovnou odtud, nebo cekat az posle data
+                } else {
+                    printf("Chyba alokace pameti pro noveho hrace.\n");
+                    close(client_skt);
+                }
+            } else {
+                printf("Server je plny, odmitam spojeni (FD %d).\n", client_skt);
+                close(client_skt);
+            }
+        }
+
+        for (int i = 0; i < ctx->max_players; i++) {
+            Player *p = ctx->players[i];
+            
+            if (p != NULL && p->socket > 0 && FD_ISSET(p->socket, &readfds)) {
+                
+                // Prijmeme data
+                int bytes = receive_data(p);
+
+                if (bytes <= 0) {
+                    // Spojeni spadlo, klient se odpojil, nebo nastala chyba recv()
+                    printf("Odpojeni klienta (FD %d, ID %d).\n", p->socket, p->id);
+                    
+                    // Zde zavřeme socket, ale NEODSTRAŇUJEME ho hned z paměti,
+                    // protože chceme, aby měl šanci se přes ST_TEMPORARILY_DISCONNECTED vrátit.
+                    close(p->socket);
+                    p->socket = -1;
+                    
+                    // Poznamka: Pokud je ve hře, prepnete na ST_TEMPORARILY_DISCONNECTED,
+                    // jinak muzete prepnout rovnou na ST_DISCONNECTED.
+                    if (p->room_id > 0) {
+                        p->state = ST_TEMPORARILY_DISCONNECTED;
+                    } else {
+                        p->state = ST_DISCONNECTED;
                     }
                 } else {
-                    // prijmeme data od klienta
-                    Player *player = get_player_by_fd(ctx, active_fd);
-                    if (player == NULL) continue;
-
-                    // Odhalení výpadku spojení na úrovni TCP
-                    if (events[i].events & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) {
-                        epoll_ctl(epoll_fd, EPOLL_CTL_DEL, active_fd, NULL);
-                        remove_player_from_context(ctx, player); // Uklidí a zavře socket
-                        continue;
-                    }
-
-                    // Příchozí data k přečtení
-                    if (events[i].events & EPOLLIN) {
-                        int bytes = receive_data(player);
+                    // Mame nactena data v bufferu, zkusime z nej extrahovat zpravy (ukončené '\n')
+                    char *msg_str;
+                    while ((msg_str = extract_message(p)) != NULL) {
+                        // Zpracujeme jednu konkretni textovou zpravu
+                        handle_message(ctx, p, msg_str);
                         
-                        if (bytes <= 0) {
-                            // Čisté odpojení nebo chyba při čtení
-                            epoll_ctl(epoll_fd, EPOLL_CTL_DEL, active_fd, NULL);
-                            remove_player_from_context(ctx, player);
-                        } else {
-                            // Zpracování kompletních zpráv
-                            char *msg;
-                            while ((msg = extract_message(player)) != NULL) {
-                                handle_message(ctx, player, msg);
-                                free(msg); // extract_message vrací strdup, nutno uvolnit!
-                            }
-                        }
+                        // Uvolnime pamet alokovanou pomoci strdup() uvnitr extract_message()
+                        free(msg_str); 
                     }
                 }
             }
         }
     }
 
-    close(skt);
-
-    return 0;
+    // Korektni ukonceni serveru (v praxi by sem mel skocit signal handler po zachyceni CTRL+C)
+    close(server_skt);
+    
+    free_context(&ctx);
+    return EXIT_SUCCESS;
 }

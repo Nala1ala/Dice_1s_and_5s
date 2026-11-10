@@ -13,6 +13,4 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
 int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload);
 int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload);
 
-void remove_player_from_context(ServerContext *ctx, Player *player);
-
 #endif

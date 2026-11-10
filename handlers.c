@@ -5,6 +5,34 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
+#include <ctype.h>  // pro isalnum
+
+CommandDefinition command_table[] = {
+    [MSG_CONNECT_REQ] = { "CONNECT_REQ", true, handle_connect_req },
+    [MSG_CONNECT_OK] = { "CONNECT_OK", true, NULL },
+    [MSG_LIST_ROOMS_REQ] = { "LIST_ROOMS_REQ", false, handle_list_rooms_req },
+    [MSG_LIST_ROOMS_RESP] = { "LIST_ROOMS_RESP", true, NULL },
+    [MSG_JOIN_ROOM_REQ] = { "JOIN_ROOM_REQ", true, handle_join_room_req },
+    [MSG_JOIN_ROOM_OK] = { "JOIN_ROOM_OK", false, NULL },
+    [MSG_CREATE_ROOM_REQ] = { "CREATE_ROOM_REQ", true, handle_create_room_req },
+    [MSG_CREATE_ROOM_OK] = { "CREATE_ROOM_OK", false, NULL },
+    [MSG_LEAVE_ROOM_REQ] = { "LEAVE_ROOM_REQ", false, handle_leave_room_req },
+    [MSG_LEAVE_ROOM_OK] = { "LEAVE_ROOM_OK", false, NULL },
+    [MSG_START_GAME] = { "START_GAME", true, NULL },
+    [MSG_ROLL_DICE_REQ] = { "ROLL_DICE_REQ", true, handle_roll_dice_req },
+    [MSG_CHANGE_TURN] = { "CHANGE_TURN", true, NULL },
+    [MSG_END_TURN_REQ] = { "END_TURN_REQ", true, handle_end_turn_req },
+    [MSG_END_TURN_OK] = { "END_TURN_OK", false, NULL },
+    [MSG_ROLLED_DICE] = { "ROLLED_DICE", true, NULL },
+    [MSG_RECONNECT_REQ] = { "RECONNECT_REQ", true, handle_reconnect_req },
+    [MSG_RECONNECT_OK] = { "RECONNECT_OK", true, NULL },
+    [MSG_GAME_OVER] = { "GAME_OVER", true, NULL },
+    [MSG_DISCONNECT_REQ] = { "DISCONNECT_REQ", true, handle_disconnect_req },
+    [MSG_DISCONNECT_OK] = { "DISCONNECT_OK", false, NULL },
+    [MSG_ERROR] = { "ERROR", true, NULL },
+    [MSG_PING] = { "PING", false, NULL },
+    [MSG_PONG] = { "PONG", false, NULL },
+};
 
 void broadcast_to_room(ServerContext *ctx, int room_id, const char *message) {
     if (room_id <= 0 || room_id >= ctx->max_rooms) return;
@@ -16,7 +44,7 @@ void broadcast_to_room(ServerContext *ctx, int room_id, const char *message) {
         Player *p = room->players[i];
         
         // Hráč tam musí být a musí mít navázané spojení (není odpojený)
-        if (p != NULL && p->socket > 0 && p->state != ST_DISCONNECTED) {
+        if (p != NULL && p->socket > 0 && p->state != ST_DISCONNECTED && p->state != ST_TEMPORARILY_DISCONNECTED) {
             send(p->socket, message, strlen(message), 0);
         }
     }
@@ -49,6 +77,7 @@ int handle_connect_req(ServerContext *ctx, Player *player, const char *payload) 
         msg = build_message(MSG_ERROR, pl);
         send(player->socket, msg, strlen(msg), 0);
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -59,6 +88,7 @@ int handle_connect_req(ServerContext *ctx, Player *player, const char *payload) 
             msg = build_message(MSG_ERROR, pl);
             send(player->socket, msg, strlen(msg), 0);
             close(player->socket);
+            player->socket = -1;
             player->state = ST_DISCONNECTED;
             return ERR_INVALID_MESSAGE;
         }
@@ -88,6 +118,7 @@ int handle_disconnect_req(ServerContext *ctx, Player *player, const char *payloa
     }
 
     close(player->socket);
+    player->socket = -1;
     player->state = ST_DISCONNECTED;
     return ERR_NONE;
 }
@@ -142,8 +173,8 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
         return ERR_INVALID_MESSAGE;
     }
 
-    Room *new_room = new_room(capacity, score_limit);
-    if (!new_room) {
+    Room *created_room = new_room(capacity, score_limit);
+    if (!created_room) {
         char pl[256];
         snprintf(pl, sizeof(pl), "%d|Failed to create room", ERR_ROOM_NOT_FOUND);
         msg = build_message(MSG_ERROR, pl);
@@ -154,7 +185,7 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
 
     for (int i = 0; i < ctx->max_rooms; i++) {
         if (ctx->rooms[i] == NULL) {
-            ctx->rooms[i] = new_room;
+            ctx->rooms[i] = created_room;
             ctx->rooms[i]->room_id = i + 1; // ID 1 až max_rooms (0 je Lobby)
             ctx->room_count++;
             break;
@@ -165,13 +196,13 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
 
     if (err == ERR_NONE) {
         char pl[256];
-        snprintf(pl, sizeof(pl), "%d", new_room->room_id);
+        snprintf(pl, sizeof(pl), "%d", created_room->room_id);
         msg = build_message(MSG_CREATE_ROOM_OK, pl);
         send(player->socket, msg, strlen(msg), 0);
 
-        new_room->players[0] = player;
-        new_room->player_count++;
-        player->room_id = new_room->room_id;
+        created_room->players[0] = player;
+        created_room->player_count++;
+        player->room_id = created_room->room_id;
 
         return ERR_NONE;
     }
@@ -179,7 +210,7 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
     return err;
 }
 
-int game_start(Room *room) {
+int game_start(ServerContext *ctx, Room *room) {
     int first_player_idx = find_next_active_player(room, rand() % room->capacity);
     if (first_player_idx == -1) {
         printf("V mistnosti %d nezustal zadny aktivni hrac.\n", room->room_id);
@@ -204,78 +235,14 @@ int game_start(Room *room) {
     }
 
     char pl2[512];
-    snprintf(pl2, sizeof(pl2), "%d|%s", first_player_idx, descs);
-    msg = build_message(MSG_START_GAME, pl2);
-    broadcast_to_room(ctx, player->room_id, msg);
+    snprintf(pl2, sizeof(pl2), "%d|%s", first_player_id, descs);
+    char *msg = build_message(MSG_START_GAME, pl2);
+    broadcast_to_room(ctx, room->room_id, msg);
 
     room->playing = true;
-    room->active_player = first_player_idx;
+    room->active_player = first_player_id;
 
     return ERR_NONE;
-}
-
-void destroy_room(ServerContext *ctx, int room_id) {
-    if (ctx == NULL || room_id <= 0 || room_id >= ctx->max_rooms) return;
-
-    if (ctx->rooms[room_id - 1] != NULL) {
-        printf("Rusi se mistnost ID: %d\n", room_id);
-        
-        // Vynulujeme ukazatele na hráče v místnosti (nevoříme free hráče, ty řeší remove_player)
-        for (int i = 0; i < ctx->rooms[room_id - 1]->capacity; i++) {
-            ctx->rooms[room_id - 1]->players[i] = NULL;
-        }
-        
-        free(ctx->rooms[room_id - 1]);
-        ctx->rooms[room_id - 1] = NULL; // Slot je opět volný pro CreateRoomRequest
-        
-        if (ctx->room_count > 0) {
-            ctx->room_count--;
-        }
-    }
-}
-
-void remove_player_from_context(ServerContext *ctx, Player *player) {
-    if (ctx == NULL || player == NULL) return;
-
-    printf("Uklizim hrace %s (ID: %d, Socket: %d)\n", 
-           player->username[0] ? player->username : "Unregistered", 
-           player->id, player->socket);
-
-    if (player->room_id > 0 && player->room_id < ctx->max_rooms) {
-        Room *room = ctx->rooms[player->room_id - 1];
-        if (room != NULL) {
-            for (int i = 0; i < room->capacity; i++) {
-                Player *play = room->players[i];
-
-                if (play && play->id == player->id) {
-                    room->players[i] = NULL;
-                    room->player_count--;
-                    player->room_id = 0;
-                    break;
-                }
-            }
-
-            if (room->player_count == 0) {
-                destroy_room(ctx, room->room_id);
-            }
-        }
-    }
-
-    if (player->socket > 0) {
-        close(player->socket);
-        player->socket = -1;
-    }
-
-    for (int i = 0; i < ctx->max_players; i++) {
-        if (ctx->players[i] == player) {
-            free(ctx->players[i]);
-            ctx->players[i] = NULL;
-            if (ctx->player_count > 0) {
-                ctx->player_count--;
-            }
-            break;
-        }
-    }
 }
 
 int find_empty_slot_in_room(ServerContext *ctx, Room *room) {
@@ -354,7 +321,7 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
         send(player->socket, msg, strlen(msg), 0);
 
         if (room->player_count == room->capacity) {
-            err = game_start(room);
+            err = game_start(ctx, room);
 
             if (err != ERR_NONE) return err;
         }
@@ -389,7 +356,7 @@ int handle_leave_room_req(ServerContext *ctx, Player *player, const char *payloa
                 }
             }
 
-            if (ctx->rooms[player->room_id - 1] != NULL && ctx->rooms[player->room_id - 1]->player_count == 0) {
+            if (player->room_id != 0 && ctx->rooms[player->room_id - 1] != NULL && ctx->rooms[player->room_id - 1]->player_count == 0) {
                 destroy_room(ctx, player->room_id);
             }
 
@@ -478,7 +445,9 @@ int current_score(int counts[7], bool *hot_dice) {
 
     // Add points for remaining ones and fives
     score += counts[1] * 100;
+    counts[1] = 0;
     score += counts[5] * 50;
+    counts[5] = 0;
 
     if (counts[1] == 0 && counts[2] == 0 && counts[3] == 0 && counts[4] == 0 && counts[5] == 0 && counts[6] == 0) {
         *hot_dice = true;
@@ -496,6 +465,7 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
         msg = build_message(MSG_ERROR, pl);
         send(player->socket, msg, strlen(msg), 0);
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -517,6 +487,7 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
             msg = build_message(MSG_ERROR, pl);
             send(player->socket, msg, strlen(msg), 0);
             close(player->socket);
+            player->socket = -1;
             player->state = ST_DISCONNECTED;
             return ERR_INVALID_MESSAGE;
         }
@@ -526,6 +497,7 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
             msg = build_message(MSG_ERROR, pl);
             send(player->socket, msg, strlen(msg), 0);
             close(player->socket);
+            player->socket = -1;
             player->state = ST_DISCONNECTED;
             return ERR_INVALID_MESSAGE;
         }
@@ -542,11 +514,12 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
         }
     }
 
-    if (!newly_locked) {
+    if (!newly_locked && player->round_score != 0) {
         snprintf(pl, sizeof(pl), "%d|Must lock at least one die", ERR_INVALID_MESSAGE);
         msg = build_message(MSG_ERROR, pl);
         send(player->socket, msg, strlen(msg), 0);
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -570,6 +543,7 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
         msg = build_message(MSG_ERROR, pl);
         send(player->socket, msg, strlen(msg), 0);
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -588,13 +562,16 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
         }
     }
 
-    if (is_busted(counts)) {
+    busted = is_busted(counts);
+
+    if (busted) {
         player->round_score = 0;
         player->cast_score = 0;
 
-        for (int i = 0; i < 6; i++) player->locked_dice[i] = 0;
-
-        busted = true;
+        for (int i = 0; i < 6; i++) {
+            player->locked_dice[i] = 0;
+            player->dice[i] = 0;
+        }
     } else {
         score = current_score(counts, &hot_dice);
         player->cast_score += score;
@@ -606,6 +583,43 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
     snprintf(pl, sizeof(pl), "%d|%s|%d|%s", player->id, rolled_values, player->round_score + player->cast_score, (busted) ? "TRUE" : "FALSE");
     msg = build_message(MSG_ROLLED_DICE, pl);
     broadcast_to_room(ctx, player->room_id, msg);
+
+    if (busted) {
+        Room *room = ctx->rooms[player->room_id - 1];
+        int player_idx;
+        char scores[128] = {0};
+        int j = 0;
+
+        for (int i = 0; i < room->capacity; i++) {
+            Player *play = room->players[i];
+            if (play->state == ST_DISCONNECTED) continue;
+
+            j += (j == 0) ? snprintf(scores + j, sizeof(scores) - j, "%d:%d", play->id, play->score) : snprintf(scores + j, sizeof(scores) - j, ",%d:%d", play->id, play->score);
+
+            if (play->id == player->id) player_idx = i;
+        }
+
+        err = process_client_event(player, EV_CHANGE_TURN);
+        if (err != ERR_NONE) return err;
+
+        int next_idx = find_next_active_player(room, player_idx);
+        if (next_idx == -1) {
+            printf("V mistnosti %d nezustal zadny aktivni hrac.\n", room->room_id);
+            room->playing = false;
+            return ERR_NONE;
+        }
+
+        Player *next_player = room->players[next_idx];
+        room->active_player = next_player->id;
+
+        snprintf(pl, sizeof(pl), "%d|%s", next_player->id, scores);
+        msg = build_message(MSG_CHANGE_TURN, pl);
+        broadcast_to_room(ctx, player->room_id, msg);
+        
+        if (next_player->state == ST_PLAYER_PASSIVE) {
+            next_player->state = ST_PLAYER_ACTIVE;
+        }
+    }
 
     return ERR_NONE;
 }
@@ -619,6 +633,7 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
         msg = build_message(MSG_ERROR, pl);
         send(player->socket, msg, strlen(msg), 0);
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -638,6 +653,7 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
             msg = build_message(MSG_ERROR, pl);
             send(player->socket, msg, strlen(msg), 0);
             close(player->socket);
+            player->socket = -1;
             player->state = ST_DISCONNECTED;
             return ERR_INVALID_MESSAGE;
         }
@@ -647,6 +663,7 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
             msg = build_message(MSG_ERROR, pl);
             send(player->socket, msg, strlen(msg), 0);
             close(player->socket);
+            player->socket = -1;
             player->state = ST_DISCONNECTED;
             return ERR_INVALID_MESSAGE;
         }
@@ -663,6 +680,7 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
         msg = build_message(MSG_ERROR, pl);
         send(player->socket, msg, strlen(msg), 0);
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -677,6 +695,7 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
         msg = build_message(MSG_ERROR, pl);
         send(player->socket, msg, strlen(msg), 0);
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -694,9 +713,6 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
     char scores[128] = {0};
     int j = 0;
 
-    int err = process_client_event(player, EV_CHANGE_TURN);
-    if (err != ERR_NONE) return err;
-
     for (int i = 0; i < room->capacity; i++) {
         Player *play = room->players[i];
         if (play->state == ST_DISCONNECTED) continue;
@@ -706,6 +722,31 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
         if (play->id == player->id) player_idx = i;
     }
 
+    if (player->score >= room->score_limit) {
+        snprintf(pl, sizeof(pl), "%d|%s", player->id, scores);
+        msg = build_message(MSG_GAME_OVER, pl);
+        broadcast_to_room(ctx, player->room_id, msg);
+        
+        
+        for (int i = 0; i < room->capacity; i++) {
+            Player *p = room->players[i];
+        
+            // Hráč tam musí být a musí mít navázané spojení (není odpojený)
+            if (p != NULL && p->socket > 0 && p->state != ST_DISCONNECTED && p->state != ST_TEMPORARILY_DISCONNECTED) {
+                err = process_client_event(p, EV_GAME_OVER);
+                if (err != ERR_NONE) return err;
+            } else if (p != NULL && p->state == ST_TEMPORARILY_DISCONNECTED) {
+                remove_player_from_context(ctx, p);
+            }
+        }
+
+        destroy_room(ctx, room->room_id);
+        return ERR_NONE;
+    }
+
+    err = process_client_event(player, EV_CHANGE_TURN);
+    if (err != ERR_NONE) return err;
+
     int next_idx = find_next_active_player(room, player_idx);
     if (next_idx == -1) {
         printf("V mistnosti %d nezustal zadny aktivni hrac.\n", room->room_id);
@@ -714,15 +755,15 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
     }
 
     Player *next_player = room->players[next_idx];
-    room->active_player = next_idx;
-
-    if (next_player->state == ST_PLAYER_PASSIVE) {
-        next_player->state = ST_PLAYER_ACTIVE;
-    }
+    room->active_player = next_player->id;
 
     snprintf(pl, sizeof(pl), "%d|%s", next_player->id, scores);
     msg = build_message(MSG_CHANGE_TURN, pl);
     broadcast_to_room(ctx, player->room_id, msg);
+    
+    if (next_player->state == ST_PLAYER_PASSIVE) {
+        next_player->state = ST_PLAYER_ACTIVE;
+    }
 
     return ERR_NONE;
 }
@@ -738,6 +779,7 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
         send(player->socket, msg, strlen(msg), 0);
 
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -756,6 +798,7 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
         send(player->socket, msg, strlen(msg), 0);
 
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -767,6 +810,7 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
         send(player->socket, msg, strlen(msg), 0);
 
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_INVALID_MESSAGE;
     }
@@ -789,6 +833,7 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
                 send(player->socket, msg, strlen(msg), 0);
 
                 close(player->socket);
+                player->socket = -1;
                 player->state = ST_DISCONNECTED;
                 return ERR_PLAYER_NOT_FOUND;
             }
@@ -803,12 +848,14 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
         send(player->socket, msg, strlen(msg), 0);
 
         close(player->socket);
+        player->socket = -1;
         player->state = ST_DISCONNECTED;
         return ERR_PLAYER_NOT_FOUND;
     }
 
     if (this_player->socket > 0 && this_player->socket != player->socket) {
         close(this_player->socket);
+        this_player->socket = -1;
     }
 
     this_player->socket = player->socket;
