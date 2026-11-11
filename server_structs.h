@@ -2,13 +2,12 @@
 #define SERVER_STRUCTS_H
 
 #include <stdbool.h>
-#include <stdlib.h>
-#include "handlers.h"
 
 #define BUFFER_SIZE 1024
 
+/* Connection and game states used by the server's transition table. */
 typedef enum e_state {
-    ST_NOT_ALLOWED = 0,
+    ST_NOT_ALLOWED = 0, /* Sentinel for an invalid state/event pair. */
     ST_CONNECTED,
     ST_LOBBY,
     ST_WAITING_IN_ROOM,
@@ -17,9 +16,19 @@ typedef enum e_state {
     ST_GAME_OVER,
     ST_TEMPORARILY_DISCONNECTED,
     ST_DISCONNECTED,
-    STATES_COUNT
+    STATES_COUNT /* Number of defined states; used to size the transition table. */
 } State;
 
+/* Status values broadcast when a player disconnects or reconnects. */
+typedef enum e_disconnect {
+  RECONNECTED = 0,
+  SHORT_DISCONNECT,
+  LONG_DISCONNECT
+} Disconnect;
+
+extern const char * const disconnect_str[];
+
+/* Events that may change a player's connection or game state. */
 typedef enum e_event {
   EV_CONNECT_REQ = 0,
   EV_LIST_ROOMS_REQ,
@@ -39,6 +48,7 @@ typedef enum e_event {
   EVENTS_COUNT
 } Event;
 
+/* Error codes returned by message handlers and state-transition helpers. */
 typedef enum e_error {
   ERR_NONE = 0,
   ERR_INVALID_TRANSITION,
@@ -47,12 +57,13 @@ typedef enum e_error {
   ERR_ROOM_NOT_FOUND,
   ERR_PLAYER_NOT_FOUND,
   ERR_GAME_ALREADY_STARTED,
-  ERR_GAME_NOT_STARTED,
+  ERR_ROOM_EMPTY,
   ERR_INVALID_SCORE_LIMIT,
   ERR_ROOM_LIMIT_REACHED,
   ERR_PLAYER_LIMIT_REACHED
 } Error;
 
+/* Commands supported by the text-based client/server protocol. */
 typedef enum e_message_type {
   MSG_CONNECT_REQ = 0,
   MSG_CONNECT_OK,
@@ -78,131 +89,68 @@ typedef enum e_message_type {
   MSG_ERROR,
   MSG_PING,
   MSG_PONG,
+  MSG_PLAYER_STATUS,
   MESSAGE_TYPES_COUNT
 } MessageType;
 
-const char * const state_str[] = {
-    [ST_NOT_ALLOWED] = "not allowed",
-    [ST_CONNECTED] = "connected",
-    [ST_WAITING_IN_ROOM] = "waiting in room",
-    [ST_LOBBY]  = "lobby",
-    [ST_PLAYER_ACTIVE]  = "player active",
-    [ST_PLAYER_PASSIVE] = "player passive",
-    [ST_GAME_OVER] = "game over",
-    [ST_TEMPORARILY_DISCONNECTED] = "temporarily disconnected",
-    [ST_DISCONNECTED] = "disconnected"
-};
+extern State transitions[STATES_COUNT][EVENTS_COUNT];
 
-const char * const event_str[] = {
-    [EV_CONNECT_REQ] = "connect request",
-    [EV_LIST_ROOMS_REQ] = "list rooms request",
-    [EV_JOIN_ROOM_REQ] = "join room request",
-    [EV_CREATE_ROOM_REQ] = "create room request",
-    [EV_LEAVE_ROOM_REQ] = "leave room request",
-    [EV_START_GAME] = "start game",
-    [EV_ROLL_DICE_REQ] = "roll dice request",
-    [EV_CHANGE_TURN] = "change turn",
-    [EV_END_TURN_REQ] = "end turn request",
-    [EV_ROLLED_DICE] = "rolled dice",
-    [EV_RECONNECT_REQ] = "reconnect request",
-    [EV_GAME_OVER] = "game over",
-    [EV_DISCONNECT_REQ] = "disconnect request",
-    [EV_CONNECTION_LOST] = "connection lost",
-    [EV_TIMEOUT] = "timeout"
-};
-
-State transitions[STATES_COUNT][EVENTS_COUNT] = {
-  [ST_CONNECTED][EV_CONNECT_REQ] = ST_LOBBY,
-  [ST_LOBBY][EV_LIST_ROOMS_REQ] = ST_LOBBY,
-  [ST_LOBBY][EV_JOIN_ROOM_REQ] = ST_WAITING_IN_ROOM,
-  [ST_LOBBY][EV_CREATE_ROOM_REQ] = ST_WAITING_IN_ROOM,
-  [ST_LOBBY][EV_DISCONNECT_REQ] = ST_DISCONNECTED,
-  [ST_WAITING_IN_ROOM][EV_START_GAME] = ST_PLAYER_ACTIVE,
-  [ST_WAITING_IN_ROOM][EV_START_GAME] = ST_PLAYER_PASSIVE,
-  [ST_WAITING_IN_ROOM][EV_LEAVE_ROOM_REQ] = ST_LOBBY,
-  [ST_PLAYER_ACTIVE][EV_END_TURN_REQ] = ST_PLAYER_PASSIVE,
-  [ST_PLAYER_ACTIVE][EV_ROLL_DICE_REQ] = ST_PLAYER_ACTIVE,
-  [ST_PLAYER_ACTIVE][EV_ROLLED_DICE] = ST_PLAYER_PASSIVE,
-  [ST_PLAYER_ACTIVE][EV_CONNECTION_LOST] = ST_TEMPORARILY_DISCONNECTED,
-  [ST_PLAYER_ACTIVE][EV_GAME_OVER] = ST_GAME_OVER,
-  [ST_PLAYER_PASSIVE][EV_CHANGE_TURN] = ST_PLAYER_ACTIVE,
-  [ST_PLAYER_PASSIVE][EV_GAME_OVER] = ST_GAME_OVER,
-  [ST_PLAYER_PASSIVE][EV_CONNECTION_LOST] = ST_TEMPORARILY_DISCONNECTED,
-  [ST_GAME_OVER][EV_LEAVE_ROOM_REQ] = ST_LOBBY,
-  [ST_TEMPORARILY_DISCONNECTED][EV_RECONNECT_REQ] = ST_PLAYER_ACTIVE,
-  [ST_TEMPORARILY_DISCONNECTED][EV_RECONNECT_REQ] = ST_PLAYER_PASSIVE,
-  [ST_TEMPORARILY_DISCONNECTED][EV_TIMEOUT] = ST_DISCONNECTED,
-};
-
+/* Per-client connection, identity, game, and receive-buffer state. */
 typedef struct {
-  int socket;
-  int id;
+  int socket; /* -1 when no client socket is attached. */
+  int id; /* Stable player slot used as the player ID. */
   State state;
-  char session_key[32] = {0};
-  char username[32] = {0};
-  int score = 0;
-  int round_score = 0;
-  int cast_score = 0;
+  char session_key[32]; /* Credential used to authenticate reconnection. */
+  char username[32];
+  int score;
+  int round_score;
+  int cast_score;
   char message_buffer[BUFFER_SIZE];
   int buffer_length;
-  int room_id;
-  int dice[6] = {0};
-  int locked_dice[6] = {0};
+  int room_id; /* Zero for the lobby; positive IDs identify rooms. */
+  int dice[6];
+  int locked_dice[6];
 } Player;
 
+/* Game settings and player seats for one room. */
 typedef struct {
   int room_id;
-  bool playing = -1;
+  bool playing;
   int capacity;
   int score_limit;
-  Player *players[6];
-  int player_count = 0;
+  Player *players[6]; /* Fixed-size seat array; unused seats are NULL. */
+  int player_count;
   int active_player;
 } Room;
 
+/* Owns the server's player and room tables and their configured limits. */
 typedef struct {
     int max_players;       
     int max_rooms;         
     Player **players;       
     Room **rooms;
-    player_count = 0;
-    room_count = 1;       
+    int player_count;
+    int room_count;       
 } ServerContext;
 
 typedef int (*MessageHandler)(ServerContext *ctx, Player *player, const char *payload);
 
+/* Metadata and callback associated with one protocol command. */
 typedef struct {
-    const char *command_str;      // message Header (command)
-    bool requires_payload;        // payload optionality
-    MessageHandler handler_func;  // pointer to handler function
+    const char *command_str;      // Protocol command name.
+    bool requires_payload;        // Whether requests of this type need a payload.
+    MessageHandler handler_func;  // Request handler, or NULL for server-only messages.
 } CommandDefinition;
 
-CommandDefinition command_table[] = {
-    [MSG_CONNECT_REQ] = { "CONNECT_REQ", true, handle_connect_req },
-    [MSG_CONNECT_OK] = { "CONNECT_OK", true, NULL },
-    [MSG_LIST_ROOMS_REQ] = { "LIST_ROOMS_REQ", false, handle_list_rooms_req },
-    [MSG_LIST_ROOMS_RESP] = { "LIST_ROOMS_RESP", true, NULL },
-    [MSG_JOIN_ROOM_REQ] = { "JOIN_ROOM_REQ", true, handle_join_room_req },
-    [MSG_JOIN_ROOM_OK] = { "JOIN_ROOM_OK", false, NULL },
-    [MSG_CREATE_ROOM_REQ] = { "CREATE_ROOM_REQ", true, handle_create_room_req },
-    [MSG_CREATE_ROOM_OK] = { "CREATE_ROOM_OK", false, NULL },
-    [MSG_LEAVE_ROOM_REQ] = { "LEAVE_ROOM_REQ", false, handle_leave_room_req },
-    [MSG_LEAVE_ROOM_OK] = { "LEAVE_ROOM_OK", false, NULL },
-    [MSG_START_GAME] = { "START_GAME", true, NULL },
-    [MSG_ROLL_DICE_REQ] = { "ROLL_DICE_REQ", true, handle_roll_dice_req },
-    [MSG_CHANGE_TURN] = { "CHANGE_TURN", true, NULL },
-    [MSG_END_TURN_REQ] = { "END_TURN_REQ", true, handle_end_turn_req },
-    [MSG_END_TURN_OK] = { "END_TURN_OK", false, NULL },
-    [MSG_ROLLED_DICE] = { "ROLLED_DICE", true, NULL },
-    [MSG_RECONNECT_REQ] = { "RECONNECT_REQ", true, handle_reconnect_req },
-    [MSG_RECONNECT_OK] = { "RECONNECT_OK", true, NULL },
-    [MSG_GAME_OVER] = { "GAME_OVER", true, NULL },
-    [MSG_DISCONNECT_REQ] = { "DISCONNECT_REQ", true, handle_disconnect_req },
-    [MSG_DISCONNECT_OK] = { "DISCONNECT_OK", false, NULL }
-};
+extern CommandDefinition command_table[];
 
-int process_client_event(Player *player, Event event);
+int process_client_event(ServerContext *ctx, Player *player, Event event);
 char *build_message(MessageType type, const char *payload);
-Room *new_room(int capacity, int score_limit);
+Room *new_room(int id, int capacity, int score_limit);
+Player *new_player(int socket, int id);
+ServerContext *new_server_context(int max_players, int max_rooms);
+void destroy_room(ServerContext *ctx, int room_id);
+void remove_player_from_context(ServerContext *ctx, Player *player);
+void free_context(ServerContext **context);
 
 #endif

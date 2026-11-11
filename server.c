@@ -7,6 +7,7 @@
 #include <sys/select.h> // select
 #include <sys/epoll.h>  // epoll_create1, epoll_ctl, epoll_even
 #include <errno.h>
+#include <time.h>
 
 #include "server_structs.h"
 #include "handlers.h"
@@ -17,6 +18,7 @@
 int PLAYER_COUNT = 0;
 int ROOM_COUNT = 1; // room id 0 = Lobby
 
+/* Split a newline-delimited message into its command and optional payload. */
 int parse_message_type(const char *message, MessageType *type, char *payload) {
     char *delimiter = strchr(message, '|');
     int type_length;
@@ -26,7 +28,7 @@ int parse_message_type(const char *message, MessageType *type, char *payload) {
         snprintf(payload, 256, "%s", delimiter + 1);
     } else {
         type_length = strlen(message);
-        payload[0] = '\0'; // Prázdný payload
+        payload[0] = '\0'; // No payload was provided.
     }
     
     char type_str[64];
@@ -44,6 +46,7 @@ int parse_message_type(const char *message, MessageType *type, char *payload) {
     return ERR_INVALID_MESSAGE; // Unknown message type
 }
 
+/* Validate the command and dispatch it to its registered request handler. */
 int handle_message(ServerContext *ctx, Player *player, const char *message) {
     MessageType type;
     char payload[256] = {0};
@@ -66,16 +69,17 @@ int handle_message(ServerContext *ctx, Player *player, const char *message) {
     return command_table[type].handler_func(ctx, player, payload);
 }
 
+/* Read available socket data into the player's receive buffer. */
 int receive_data(Player *player) {
     int free_space = BUFFER_SIZE - player->buffer_length - 1;
     
-    // Ochrana proti přetečení bufferu (Buffer Overflow)
+    // Leave room for a null terminator so the buffer remains a C string.
     if (free_space <= 0) {
-        printf("Kriticka chyba: Buffer hrace pretekl.\n");
+        printf("Critical error: Player message buffer overflow.\n");
         return -1; 
     }
 
-    // Čteme vše, co je k dispozici, přímo na konec stávajícího bufferu
+    // Append available socket data after any bytes already buffered.
     ssize_t bytes_received = recv(player->socket, 
                                   player->message_buffer + player->buffer_length, 
                                   free_space, 
@@ -83,9 +87,9 @@ int receive_data(Player *player) {
                                   
     if (bytes_received > 0) {
         player->buffer_length += bytes_received;
-        player->message_buffer[player->buffer_length] = '\0'; // Bezpečné zakončení
+        player->message_buffer[player->buffer_length] = '\0'; // Keep the buffer null-terminated.
     } else if (bytes_received == 0) {
-        printf("Spojeni ukonceno klientem.\n");
+        printf("Connection closed by client.\n");
     } else {
         perror("recv");
     }
@@ -94,38 +98,37 @@ int receive_data(Player *player) {
 }
 
 char* extract_message(Player *player) {
-    // Najdeme první výskyt znaku nového řádku
+    // Locate the first complete, newline-terminated message.
     char *newline_ptr = strchr(player->message_buffer, '\n');
     
     if (newline_ptr == NULL) {
-        // Zpráva ještě nedorazila celá (nebo je buffer prázdný).
-        // Nevadí, vrátíme NULL a server se vrátí k select().
+        // Wait for more data when no complete message has arrived yet.
         return NULL; 
     }
     
-    // Zpráva je kompletní. Nahradíme '\n' ukončovacím znakem '\0'
+    // Replace the newline with a terminator to isolate this message.
     *newline_ptr = '\0';
     
-    // Vytvoříme kopii izolované zprávy
+    // Return an independent copy while retaining any later messages.
     char *extracted_msg = strdup(player->message_buffer);
     
-    // Spočítáme velikost extrahované zprávy (včetně původního '\n')
+    // Include the newline when calculating how many buffered bytes to consume.
     int message_size = (newline_ptr - player->message_buffer) + 1;
     int remaining_bytes = player->buffer_length - message_size;
     
-    // Pokud v bufferu zůstala další data (např. klient poslal dvě zprávy rychle za sebou),
-    // přesuneme je na začátek bufferu.
+    // Preserve any following messages by moving them to the start of the buffer.
     if (remaining_bytes > 0) {
         memmove(player->message_buffer, newline_ptr + 1, remaining_bytes);
     }
     
-    // Aktualizujeme délku bufferu
+    // Record the remaining data and restore the string terminator.
     player->buffer_length = remaining_bytes;
     player->message_buffer[player->buffer_length] = '\0';
     
     return extracted_msg;
 }
 
+// Find the player currently associated with a client socket.
 Player* get_player_by_fd(ServerContext *ctx, int fd) {
     for (int i = 0; i < ctx->max_players; i++) {
         if (ctx->players[i] != NULL && ctx->players[i]->socket == fd) {
@@ -135,8 +138,11 @@ Player* get_player_by_fd(ServerContext *ctx, int fd) {
     return NULL;
 }
 
+// Initialize the server and release its resources when the event loop exits.
 int main(int, char**) {
     int max_players = 32, max_rooms = 8;
+    srand(time(NULL) ^ getpid());
+
     ServerContext *ctx = new_server_context(max_players, max_rooms);
     if (!ctx) {
         fprintf(stderr, "Failed to initialize server context.\n");
@@ -182,14 +188,14 @@ int main(int, char**) {
     while (1) {
         FD_ZERO(&readfds);
         
-        // Vzdy pridame naslouchaci socket
+        // Always monitor the listening socket for new connections.
         FD_SET(server_skt, &readfds);
         int max_fd = server_skt;
 
-        // Pridame do mnoziny vsechny aktivni klientske sockety
+        // Monitor each connected client's socket for incoming data.
         for (int i = 0; i < ctx->max_players; i++) {
             Player *p = ctx->players[i];
-            // Hráč existuje a má platný socket
+            // Only add players that currently have a valid socket.
             if (p != NULL && p->socket > 0) {
                 FD_SET(p->socket, &readfds);
                 if (p->socket > max_fd) {
@@ -198,10 +204,10 @@ int main(int, char**) {
             }
         }
 
-        // Cekame na udalost (nekonecny timeout)
+        // Wait indefinitely until a socket becomes readable.
         int activity = select(max_fd + 1, &readfds, NULL, NULL, NULL);
         
-        if (activity < 0 && errno != EINTR) { // EINTR = preruseni signalem, to obvykle ignorujeme
+        if (activity < 0 && errno != EINTR) { // A signal interruption is safe to retry.
             perror("select");
             break; 
         }
@@ -213,21 +219,21 @@ int main(int, char**) {
             
             if (client_skt < 0) {
                 perror("accept");
-                continue; // Pokracujeme dal
+                continue; // Resume the event loop after a failed accept.
             }
 
-            printf("Novy klient pripojen (FD %d).\n", client_skt);
+            printf("New client connected (FD %d).\n", client_skt);
 
-            // Hledame volne misto v poli pro noveho hrace
+            // Find an unused player slot, reclaiming permanently disconnected players.
             int id = -1;
             for (int i = 0; i < ctx->max_players; i++) {
-                // Volny slot (zcela cisty)
+                // Use a slot that has never been assigned.
                 if (ctx->players[i] == NULL) {
                     id = i;
                     break;
                 }
                 
-                // Misto blokovane "mrtvym" hracem (napr. tenz co to vzdal a neni ve hre)
+                // Reuse a slot held by a permanently disconnected player.
                 if (ctx->players[i]->state == ST_DISCONNECTED) {
                     remove_player_from_context(ctx, ctx->players[i]);
                     id = i;
@@ -240,13 +246,13 @@ int main(int, char**) {
                 if (new_p) {
                     ctx->players[id] = new_p;
                     ctx->player_count++;
-                    // Uvodni handshake muzete volat rovnou odtud, nebo cekat az posle data
+                    // The client completes its handshake by sending a request.
                 } else {
-                    printf("Chyba alokace pameti pro noveho hrace.\n");
+                    printf("Failed to allocate memory for new player.\n");
                     close(client_skt);
                 }
             } else {
-                printf("Server je plny, odmitam spojeni (FD %d).\n", client_skt);
+                printf("Server is full; rejecting connection (FD %d).\n", client_skt);
                 close(client_skt);
             }
         }
@@ -256,33 +262,51 @@ int main(int, char**) {
             
             if (p != NULL && p->socket > 0 && FD_ISSET(p->socket, &readfds)) {
                 
-                // Prijmeme data
+                // Read available bytes and handle disconnects or complete messages.
                 int bytes = receive_data(p);
 
                 if (bytes <= 0) {
-                    // Spojeni spadlo, klient se odpojil, nebo nastala chyba recv()
-                    printf("Odpojeni klienta (FD %d, ID %d).\n", p->socket, p->id);
+                    // The peer closed the connection or recv() failed.
+                    printf("Client disconnected (FD %d, ID %d).\n", p->socket, p->id);
                     
-                    // Zde zavřeme socket, ale NEODSTRAŇUJEME ho hned z paměti,
-                    // protože chceme, aby měl šanci se přes ST_TEMPORARILY_DISCONNECTED vrátit.
+                    // Keep the player record so an in-game player can reconnect.
                     close(p->socket);
                     p->socket = -1;
                     
-                    // Poznamka: Pokud je ve hře, prepnete na ST_TEMPORARILY_DISCONNECTED,
-                    // jinak muzete prepnout rovnou na ST_DISCONNECTED.
                     if (p->room_id > 0) {
                         p->state = ST_TEMPORARILY_DISCONNECTED;
+
+                        char pl[256];
+                        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[SHORT_DISCONNECT]);
+                        char *msg = build_message(MSG_PLAYER_STATUS, pl);
+                        broadcast_to_room(ctx, p->room_id, msg);
                     } else {
                         p->state = ST_DISCONNECTED;
                     }
                 } else {
-                    // Mame nactena data v bufferu, zkusime z nej extrahovat zpravy (ukončené '\n')
+                    // Process every complete newline-terminated message in the buffer.
                     char *msg_str;
                     while ((msg_str = extract_message(p)) != NULL) {
-                        // Zpracujeme jednu konkretni textovou zpravu
-                        handle_message(ctx, p, msg_str);
+                        // Dispatch one extracted message to its handler.
+                        int err = handle_message(ctx, p, msg_str);
+                        if (err != ERR_NONE && p->socket > 0) {
+                            char pl[256];
+                            snprintf(pl, sizeof(pl), "%d|Received message error", err);
+                            char *msg = build_message(MSG_ERROR, pl);
+                            send(p->socket, msg, strlen(msg), 0);
+                            close(p->socket);
+                            p->socket = -1;
+                            p->state = ST_DISCONNECTED;
+
+                            if (p->room_id > 0) {
+                                memset(pl, 0, 256);
+                                snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[LONG_DISCONNECT]);
+                                msg = build_message(MSG_PLAYER_STATUS, pl);
+                                broadcast_to_room(ctx, p->room_id, msg);
+                            }
+                        }
                         
-                        // Uvolnime pamet alokovanou pomoci strdup() uvnitr extract_message()
+                        // extract_message() allocates each returned message with strdup().
                         free(msg_str); 
                     }
                 }
@@ -290,7 +314,7 @@ int main(int, char**) {
         }
     }
 
-    // Korektni ukonceni serveru (v praxi by sem mel skocit signal handler po zachyceni CTRL+C)
+    // Close the listening socket and release all remaining server state.
     close(server_skt);
     
     free_context(&ctx);

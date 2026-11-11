@@ -5,6 +5,7 @@
 #include <sys/socket.h> // socket, bind, listen, accept, send, recv
 #include <unistd.h>     // close
 
+// Map each valid player-state/event pair to its resulting state.
 State transitions[STATES_COUNT][EVENTS_COUNT] = {
   [ST_CONNECTED][EV_CONNECT_REQ] = ST_LOBBY,
   [ST_LOBBY][EV_LIST_ROOMS_REQ] = ST_LOBBY,
@@ -27,19 +28,39 @@ State transitions[STATES_COUNT][EVENTS_COUNT] = {
   [ST_TEMPORARILY_DISCONNECTED][EV_TIMEOUT] = ST_DISCONNECTED,
 };
 
+const char * const disconnect_str[] = {
+    [RECONNECTED] = "RECONNECTED",
+    [SHORT_DISCONNECT] = "SHORT_DISCONNECT",
+    [LONG_DISCONNECT] = "LONG_DISCONNECT"
+};
+
+// Return the resulting state for an event, or ST_NOT_ALLOWED if it is invalid.
 int allowed_transition(State state, Event event) {
   return transitions[state][event];
 }
 
-Room *new_room(int capacity, int score_limit) {
+// Allocate and initialize a room when its settings are within supported limits.
+Room *new_room(int id, int capacity, int score_limit) {
   Room *room;
+    if (capacity > 6 || capacity < 2 || score_limit < 50) return NULL;
+
   room = malloc(sizeof(Room));
+  if (!room) {
+    return NULL;
+  }
   room->capacity = capacity;
   room->score_limit = score_limit;
   room->playing = false;
+  memset(room->players, 0, 6 * sizeof(Player *));
+  room->player_count = 0;
+  room->active_player = -1;
+  room->room_id = id;
+
+  printf("New room %d with capacity %d and score limit %d created.\n", room->room_id, room->capacity, room->score_limit);
   return room;
 }
 
+// Generate a fixed-length uppercase key for reconnecting a player.
 char *generate_session_key() {
   static char key[32];
   for (int i = 0; i < sizeof(key) - 1; i++) {
@@ -49,6 +70,7 @@ char *generate_session_key() {
   return key;
 }
 
+// Allocate a player record and initialize its connection and game state.
 Player *new_player(int socket, int id) {
   Player *player;
   player = malloc(sizeof(Player));
@@ -58,23 +80,26 @@ Player *new_player(int socket, int id) {
   player->score = 0;
   player->id = id;
   player->buffer_length = 0;
+  player->room_id = -1;
   memset(player->message_buffer, 0, BUFFER_SIZE);
   memset(player->dice, 0, 6 * sizeof(int));
   memset(player->locked_dice, 0, 6 * sizeof(int));
   return player;
 }
 
+// Allocate the server's player and room tables.
 ServerContext *new_server_context(int max_players, int max_rooms) {
     ServerContext *context = malloc(sizeof(ServerContext));
     context->max_players = max_players;
     context->max_rooms = max_rooms;
-    context->players = calloc(max_players, sizeof(Player));
-    context->rooms = calloc(max_rooms, sizeof(Room));
+    context->players = calloc(max_players, sizeof(Player *));
+    context->rooms = calloc(max_rooms, sizeof(Room *));
     context->room_count = 1;
     context->player_count = 0;
     return context;
 }
 
+// Format a protocol message using the command name and optional payload.
 char *build_message(MessageType type, const char *payload) {
   static char message[256];
 
@@ -87,7 +112,8 @@ char *build_message(MessageType type, const char *payload) {
   return message;
 }
 
-int process_client_event(Player *player, Event event) {
+// Apply a state transition, disconnecting clients that attempt invalid events.
+int process_client_event(ServerContext *ctx, Player *player, Event event) {
     State next_state = allowed_transition(player->state, event);
     
     if (next_state == ST_NOT_ALLOWED) {
@@ -100,6 +126,13 @@ int process_client_event(Player *player, Event event) {
         close(player->socket);
         player->socket = -1;
         player->state = ST_DISCONNECTED;
+
+        if (player->room_id > 0) {
+            memset(payload, 0, 256);
+            snprintf(payload, sizeof(payload), "%d|%s", player->id, disconnect_str[LONG_DISCONNECT]);
+            message = build_message(MSG_PLAYER_STATUS, payload);
+            broadcast_to_room(ctx, player->room_id, message);
+        }
         return ERR_INVALID_TRANSITION;
     }
     
@@ -107,20 +140,21 @@ int process_client_event(Player *player, Event event) {
     return ERR_NONE;
 }
 
+// Release a room and detach its players without freeing their player records.
 void destroy_room(ServerContext *ctx, int room_id) {
     if (ctx == NULL || room_id <= 0 || room_id > ctx->max_rooms) return;
 
     if (ctx->rooms[room_id - 1] != NULL) {
-        printf("Rusi se mistnost ID: %d\n", room_id);
+        printf("Destroying room ID: %d\n", room_id);
         
-        // Vynulujeme ukazatele na hráče v místnosti (nevoříme free hráče, ty řeší remove_player)
+        // Detach players from the room without freeing their player records.
         for (int i = 0; i < ctx->rooms[room_id - 1]->capacity; i++) {
             if (ctx->rooms[room_id - 1]->players[i] != NULL) (ctx->rooms[room_id - 1]->players[i])->room_id = 0;
             ctx->rooms[room_id - 1]->players[i] = NULL;
         }
         
         free(ctx->rooms[room_id - 1]);
-        ctx->rooms[room_id - 1] = NULL; // Slot je opět volný pro CreateRoomRequest
+        ctx->rooms[room_id - 1] = NULL; // Make this room slot available for reuse.
         
         if (ctx->room_count > 0) {
             ctx->room_count--;
@@ -128,10 +162,11 @@ void destroy_room(ServerContext *ctx, int room_id) {
     }
 }
 
+// Detach and free a player, removing it from its room and the player table.
 void remove_player_from_context(ServerContext *ctx, Player *player) {
     if (ctx == NULL || player == NULL) return;
 
-    printf("Uklizim hrace %s (ID: %d, Socket: %d)\n", 
+    printf("Removing player %s (ID: %d, socket: %d)\n", 
            player->username[0] ? player->username : "Unregistered", 
            player->id, player->socket);
 
@@ -172,25 +207,25 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
     }
 }
 
-// Destroys context struct containing all players and rooms
+// Release every room, player, and allocation owned by the server context.
 void free_context(ServerContext **context) {
-    if (context == NULL || *context == NULL) return; // sanity check
+    if (context == NULL || *context == NULL) return; // Nothing to release.
 
-    // empty and free all individual present rooms
+    // Destroy each allocated room before freeing the room table.
     for (int i = 1; i < (*context)->max_rooms; i++) {
         if ((*context)->rooms[i]) {
             destroy_room(*context, (*context)->rooms[i]->room_id);
         }
     }
 
-    // free all individual present players
+    // Remove each allocated player before freeing the player table.
     for (int i = 0; i < (*context)->max_players; i++) {
         if ((*context)->players[i]) {
             remove_player_from_context(*context, (*context)->players[i]);
         }
     }
 
-    free((*context)->rooms); // free dynamic arrays
+    free((*context)->rooms); // Release the dynamically allocated tables.
     free((*context)->players);
     free(*context);
     *context = NULL;
