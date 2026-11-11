@@ -5,7 +5,7 @@ CFLAGS = -Wall -Wextra
 
 all: server
 
-server: server.c server_structs.c handlers.c
+server: server.c server_structs.c handlers.c helper_funcs.c
 	$(CC) $(CFLAGS) -o $@ $^
 
 clean:

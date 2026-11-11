@@ -1,4 +1,5 @@
 #include "handlers.h"
+#include "helper_funcs.h"
 
 #include <sys/socket.h> 
 #include <stdio.h>
@@ -27,54 +28,13 @@ CommandDefinition command_table[] = {
     [MSG_RECONNECT_REQ] = { "RECONNECT_REQ", true, handle_reconnect_req },
     [MSG_RECONNECT_OK] = { "RECONNECT_OK", true, NULL },
     [MSG_GAME_OVER] = { "GAME_OVER", true, NULL },
-    [MSG_DISCONNECT_REQ] = { "DISCONNECT_REQ", true, handle_disconnect_req },
+    [MSG_DISCONNECT_REQ] = { "DISCONNECT_REQ", false, handle_disconnect_req },
     [MSG_DISCONNECT_OK] = { "DISCONNECT_OK", false, NULL },
     [MSG_ERROR] = { "ERROR", true, NULL },
     [MSG_PING] = { "PING", false, NULL },
     [MSG_PONG] = { "PONG", false, NULL },
     [MSG_PLAYER_STATUS] = { "PLAYER_STATUS", false, NULL }
 };
-
-/* Sends a message to every connected player in a room. */
-void broadcast_to_room(ServerContext *ctx, int room_id, const char *message) {
-    if (room_id <= 0 || room_id >= ctx->max_rooms) return;
-    
-    // Room IDs are one-based, while the room array is zero-based.
-    Room *room = ctx->rooms[room_id - 1];
-
-    // Copy the message locally before sending it to each player.
-    char local_msg[1024];
-    size_t len = (strlen(message) < sizeof(local_msg) - 1) ? strlen(message) : sizeof(local_msg) - 1;
-    strncpy(local_msg, message, len);
-    local_msg[len] = '\0';
-    
-    for (int i = 0; i < room->capacity; i++) {
-        Player *p = room->players[i];
-        
-        // Player must be present and currently connected
-        if (p != NULL && p->socket > 0 && p->state != ST_DISCONNECTED && p->state != ST_TEMPORARILY_DISCONNECTED) {
-            send(p->socket, local_msg, strlen(message), 0);
-        }
-    }
-}
-
-// Find the next occupied seat whose player has not disconnected permanently.
-int find_next_active_player(Room *room, int current_idx) {
-    if (room == NULL || room->capacity <= 0) return -1;
-
-    for (int step = 1; step <= room->capacity; step++) {
-        int idx = (current_idx + step) % room->capacity;
-        Player *p = room->players[idx];
-
-        // Skip empty seats and permanently disconnected players. Temporarily
-        // disconnected players remain in the turn order so they can reconnect.
-        if (p != NULL && p->state != ST_DISCONNECTED) {
-            return idx;
-        }
-    }
-
-    return -1; // No eligible players remain in the room.
-}
 
 // Validate and store the requested username before completing the handshake.
 int handle_connect_req(ServerContext *ctx, Player *player, const char *payload) {
@@ -120,6 +80,9 @@ int handle_disconnect_req(ServerContext *ctx, Player *player, const char *payloa
         return ERR_INVALID_TRANSITION;
     }
 
+    char *msg = build_message(MSG_DISCONNECT_OK, "");
+    send(player->socket, msg, strlen(msg), 0);
+
     close(player->socket);
     player->socket = -1;
     player->state = ST_DISCONNECTED;
@@ -160,7 +123,7 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
     num_str[num_length] = '\0';
 
     capacity = strtol(num_str, &end, 10);
-    if (*end != '\0' || capacity <= 0 || capacity > 6) {
+    if (*end != '\0' || capacity < 2 || capacity > 6) {
         char pl[256];
         snprintf(pl, sizeof(pl), "%d|Invalid capacity", ERR_INVALID_MESSAGE);
         msg = build_message(MSG_ERROR, pl);
@@ -227,71 +190,6 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
     }
 
     return err;
-}
-
-// Choose the first eligible player and notify the room of the initial turn.
-int game_start(ServerContext *ctx, Room *room) {
-    // Start searching from a random seat so the opening turn is not fixed.
-    int first_player_idx = find_next_active_player(room, rand() % room->capacity);
-    if (first_player_idx == -1) {
-        printf("No eligible players remain in room %d.\n", room->room_id);
-        room->playing = false;
-        return ERR_NONE;
-    }
-
-    char descs[256] = {0};
-    int j = 0;
-    int first_player_id;
-
-    // Build the player list while assigning active and passive game states.
-    for (int i = 0; i < room->capacity; i++) {
-        Player *play = room->players[i];
-        if (play->state == ST_DISCONNECTED) continue;
-
-        j += (j == 0) ? snprintf(descs + j, sizeof(descs) - j, "%d:%s", play->id, play->username) : snprintf(descs + j, sizeof(descs) - j, ",%d:%s", play->id, play->username);
-
-        if (i == first_player_idx && play->state == ST_WAITING_IN_ROOM) {
-            first_player_id = play->id;
-            play->state = ST_PLAYER_ACTIVE;
-        } else if (play->state == ST_WAITING_IN_ROOM) play->state = ST_PLAYER_PASSIVE;
-    }
-
-    char pl2[512];
-    snprintf(pl2, sizeof(pl2), "%d|%s", first_player_id, descs);
-    char *msg = build_message(MSG_START_GAME, pl2);
-    broadcast_to_room(ctx, room->room_id, msg);
-
-    room->playing = true;
-    room->active_player = first_player_id;
-
-    return ERR_NONE;
-}
-
-int find_empty_slot_in_room(ServerContext *ctx, Room *room) {
-    if (room == NULL) return -1;
-
-    // Disallow joining if game has already started
-    if (room->playing) return -1;
-
-    // Reject joining a started or full room before searching its seats.
-    if (room->player_count >= room->capacity) return -1;
-
-    for (int i = 0; i < room->capacity; i++) {
-        if (room->players[i] == NULL) {
-            return i; // First available slot
-        }
-
-        if ((room->players[i])->state == ST_DISCONNECTED) {
-            (room->players[i])->room_id = -1;
-            room->player_count--;
-            Player *dead = room->players[i];
-            room->players[i] = NULL;
-            remove_player_from_context(ctx, dead);
-            return i;
-        }
-    }
-
-    return -1; // No slot found
 }
 
 // Validate the room ID, add the player, and start a full room.
@@ -427,210 +325,6 @@ int handle_list_rooms_req(ServerContext *ctx, Player *player, const char *payloa
     return ERR_NONE;
 }
 
-bool is_busted(int counts[7]) {
-    // A roll is busted when it has neither a triple nor a scoring one or five.
-    for (int i = 1; i <= 6; i++) {
-        if (counts[i] >= 3) {
-            return false; // Not busted
-        }
-    }
-
-    if (counts[1] > 0 || counts[5] > 0) {
-        return false; // Not busted
-    }
-
-    return true; // Busted
-}
-
-int current_score(int counts[7], bool *hot_dice) {
-    int score = 0;
-
-    // Score triples first, removing their dice before scoring individual ones
-    // and fives. A complete straight or six-of-a-kind clears all dice.
-    for (int i = 1; i <= 6; i++) {
-        if (counts[i] == 6) {
-            score = 6000;
-            *hot_dice = true;
-            return score;
-        }
-
-        if (counts[i] >= 3) {
-            if (i == 1) {
-                score += 1000;
-            } else {
-                score += i * 100;
-            }
-            counts[i] -= 3; // Remove the three of a kind from counts
-        }
-    }
-
-    // A straight scores as a set and uses all six dice.
-    if (counts[1] == 1 && counts[2] == 1 && counts[3] == 1 && counts[4] == 1 && counts[5] == 1 && counts[6] == 1) {
-        score += 1500; // Straight
-        for (int i = 1; i <= 6; i++) {
-            counts[i] = 0; // Remove all dice from counts
-        }
-
-        *hot_dice = true;
-        return score;
-    }
-
-    // Score any remaining ones and fives.
-    score += counts[1] * 100;
-    counts[1] = 0;
-    score += counts[5] * 50;
-    counts[5] = 0;
-
-    if (counts[1] == 0 && counts[2] == 0 && counts[3] == 0 && counts[4] == 0 && counts[5] == 0 && counts[6] == 0) {
-        *hot_dice = true;
-    }
-
-    return score;
-}
-
-// Broadcast final scores, reset connected players, and release the room.
-int game_over(ServerContext *ctx, Room *room, int winner) {
-    char pl[256] = {0};
-    int player_idx;
-    char scores[128] = {0};
-    int j = 0;
-
-    // Collect final scores before broadcasting the winner and results.
-    for (int i = 0; i < room->capacity; i++) {
-        Player *play = room->players[i];
-        if (play->state == ST_DISCONNECTED) continue;
-
-        j += (j == 0) ? snprintf(scores + j, sizeof(scores) - j, "%d:%d", play->id, play->score) : snprintf(scores + j, sizeof(scores) - j, ",%d:%d", play->id, play->score);
-
-        if (play->id == winner) player_idx = i;
-    }
-
-    snprintf(pl, sizeof(pl), "%d|%s", winner, scores);
-    char *msg = build_message(MSG_GAME_OVER, pl);
-    broadcast_to_room(ctx, room->room_id, msg);
-    
-    // Return connected players to the lobby and discard disconnected players.
-    for (int i = 0; i < room->capacity; i++) {
-        Player *p = room->players[i];
-    
-        // Reset players that still have a live connection.
-        if (p != NULL && p->socket > 0 && p->state != ST_DISCONNECTED && p->state != ST_TEMPORARILY_DISCONNECTED) {
-            int err = process_client_event(ctx, p, EV_GAME_OVER);
-            if (err != ERR_NONE) return err;
-
-            p->room_id = 0;
-            p->score = 0;
-            p->round_score = 0;
-            p->cast_score = 0;
-            memset(p->dice, 0, sizeof(p->dice));
-            memset(p->locked_dice, 0, sizeof(p->locked_dice));
-        } else if (p != NULL && p->state == ST_TEMPORARILY_DISCONNECTED) {
-            remove_player_from_context(ctx, p);
-        }
-
-        room->players[i] = NULL;
-    }
-
-    destroy_room(ctx, room->room_id);
-    return ERR_NONE;
-}
-
-// Notify the room of the next eligible player and current scores.
-int change_turn(ServerContext *ctx, Room *room, int current_player) {
-    int player_idx;
-    char pl[256] = {0};
-    char scores[128] = {0};
-    int j = 0;
-
-    // Gather the current scores and find the player whose turn just ended.
-    for (int i = 0; i < room->capacity; i++) {
-        Player *play = room->players[i];
-        if (play->state == ST_DISCONNECTED) continue;
-
-        j += (j == 0) ? snprintf(scores + j, sizeof(scores) - j, "%d:%d", play->id, play->score) : snprintf(scores + j, sizeof(scores) - j, ",%d:%d", play->id, play->score);
-
-        if (play->id == current_player) player_idx = i;
-    }
-
-    Player *player = room->players[player_idx];
-
-    int err = process_client_event(ctx, player, EV_CHANGE_TURN);
-    if (err != ERR_NONE) return err;
-
-    // Advance to the next eligible seat, or finish if nobody remains.
-    int next_idx = find_next_active_player(room, player_idx);
-    if (next_idx == -1) {
-        printf("No eligible players remain in room %d.\n", room->room_id);
-        err = game_over(ctx, room, current_player);
-        return err;
-    }
-
-    Player *next_player = room->players[next_idx];
-    room->active_player = next_player->id;
-
-    snprintf(pl, sizeof(pl), "%d|%s", next_player->id, scores);
-    char *msg = build_message(MSG_CHANGE_TURN, pl);
-    broadcast_to_room(ctx, player->room_id, msg);
-    
-    if (next_player->state == ST_PLAYER_PASSIVE) {
-        next_player->state = ST_PLAYER_ACTIVE;
-    }
-
-    return ERR_NONE;
-}
-
-// Report the error, disconnect the client, and update the game if needed.
-int handle_error(ServerContext *ctx, Player *player, char *error_msg) {
-    char local_msg[1024];
-    size_t len = (strlen(error_msg) < sizeof(local_msg) - 1) ? strlen(error_msg) : sizeof(local_msg) - 1;
-    strncpy(local_msg, error_msg, len);
-    local_msg[len] = '\0';
-    
-    // Send the error before marking the client as permanently disconnected.
-    char pl[256];
-    char *msg = build_message(MSG_ERROR, local_msg);
-    send(player->socket, msg, strlen(msg), 0);
-    close(player->socket);
-    player->socket = -1;
-    player->state = ST_DISCONNECTED;
-
-    if (player->room_id > 0) {
-        memset(pl, 0, 256);
-        snprintf(pl, sizeof(pl), "%d|%s", player->id, disconnect_str[LONG_DISCONNECT]);
-        msg = build_message(MSG_PLAYER_STATUS, pl);
-        broadcast_to_room(ctx, player->room_id, msg);
-
-        Room *room = ctx->rooms[player->room_id - 1];
-
-        // Decide whether the room can continue without this player.
-        int connected_players = 0;
-        Player *last_player;
-        for (int i = 0; i < room->capacity; i++) {
-            Player *play = room->players[i];
-
-            if (play && play->state != ST_DISCONNECTED) {
-                connected_players++;
-                last_player = play;
-            }
-        }
-
-        if (connected_players < 2) {
-            if (last_player) {
-                int err = game_over(ctx, room, last_player->id);
-                return err;
-            }
-
-            destroy_room(ctx, player->room_id);
-        } else if (room->active_player == player->id) {
-            int err = change_turn(ctx, room, player->id);
-
-            return err;
-        }
-    }
-
-    return ERR_NONE;
-}
-
 // Validate the dice mask, score newly locked dice, then roll the rest.
 int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload) {
     char pl[256];
@@ -681,6 +375,12 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
 
     if (!newly_locked && player->round_score != 0) {
         snprintf(pl, sizeof(pl), "%d|Must lock at least one die", ERR_INVALID_MESSAGE);
+        handle_error(ctx, player, pl);
+        return ERR_INVALID_MESSAGE;
+    }
+
+    if (player->round_score == 0 && newly_locked) {
+        snprintf(pl, sizeof(pl), "%d|Cannot lock uncast dice", ERR_INVALID_MESSAGE);
         handle_error(ctx, player, pl);
         return ERR_INVALID_MESSAGE;
     }

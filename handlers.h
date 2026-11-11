@@ -14,9 +14,4 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
 int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload);
 int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload);
 
-/* Shared helpers for room broadcasts, game completion, and turn changes. */
-void broadcast_to_room(ServerContext *ctx, int room_id, const char *message);
-int game_over(ServerContext *ctx, Room *room, int winner);
-int change_turn(ServerContext *ctx, Room *room, int current_player);
-
 #endif

@@ -1,4 +1,5 @@
 #include "server_structs.h"
+#include "helper_funcs.h"
 #include <stdlib.h>     // malloc, calloc, free
 #include <string.h>     // strlen, memset
 #include <stdio.h>      // sprintf, snprintf, printf
@@ -78,6 +79,8 @@ Player *new_player(int socket, int id) {
   player->state = ST_CONNECTED;
   snprintf(player->session_key, sizeof(player->session_key), "%s", generate_session_key());
   player->score = 0;
+  player->round_score = 0;
+  player->cast_score = 0;
   player->id = id;
   player->buffer_length = 0;
   player->room_id = -1;
@@ -121,18 +124,9 @@ int process_client_event(ServerContext *ctx, Player *player, Event event) {
                player->state, event);
         char payload[256];
         snprintf(payload, sizeof(payload), "%d|Invalid transition", ERR_INVALID_TRANSITION);
-        char *message = build_message(MSG_ERROR, payload);
-        send(player->socket, message, strlen(message), 0);
-        close(player->socket);
-        player->socket = -1;
-        player->state = ST_DISCONNECTED;
+        
+        handle_error(ctx, player, payload);
 
-        if (player->room_id > 0) {
-            memset(payload, 0, 256);
-            snprintf(payload, sizeof(payload), "%d|%s", player->id, disconnect_str[LONG_DISCONNECT]);
-            message = build_message(MSG_PLAYER_STATUS, payload);
-            broadcast_to_room(ctx, player->room_id, message);
-        }
         return ERR_INVALID_TRANSITION;
     }
     
@@ -146,6 +140,7 @@ void destroy_room(ServerContext *ctx, int room_id) {
 
     if (ctx->rooms[room_id - 1] != NULL) {
         printf("Destroying room ID: %d\n", room_id);
+        fflush(stdout);
         
         // Detach players from the room without freeing their player records.
         for (int i = 0; i < ctx->rooms[room_id - 1]->capacity; i++) {
@@ -159,6 +154,9 @@ void destroy_room(ServerContext *ctx, int room_id) {
         if (ctx->room_count > 0) {
             ctx->room_count--;
         }
+
+        printf("[DEBUG] Room ID %d destroyed successfully.\n", room_id);
+        fflush(stdout);
     }
 }
 
@@ -169,6 +167,7 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
     printf("Removing player %s (ID: %d, socket: %d)\n", 
            player->username[0] ? player->username : "Unregistered", 
            player->id, player->socket);
+    fflush(stdout);
 
     if (player->room_id > 0 && player->room_id <= ctx->max_rooms) {
         Room *room = ctx->rooms[player->room_id - 1];
@@ -176,7 +175,7 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
             for (int i = 0; i < room->capacity; i++) {
                 Player *play = room->players[i];
 
-                if (play && play->id == player->id) {
+                if (play == player) {
                     room->players[i] = NULL;
                     room->player_count--;
                     player->room_id = 0;
@@ -187,6 +186,8 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
             if (room->player_count == 0) {
                 destroy_room(ctx, room->room_id);
             }
+        } else {
+            player->room_id = 0;
         }
     }
 
@@ -205,11 +206,17 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
             break;
         }
     }
+
+    printf("[DEBUG] Player ID: %d successfully cleaned up.\n", player->id);
+    fflush(stdout);
 }
 
 // Release every room, player, and allocation owned by the server context.
 void free_context(ServerContext **context) {
     if (context == NULL || *context == NULL) return; // Nothing to release.
+
+    printf("[DEBUG] Initiating full context cleanup...\n");
+    fflush(stdout);
 
     // Destroy each allocated room before freeing the room table.
     for (int i = 1; i < (*context)->max_rooms; i++) {
@@ -229,4 +236,7 @@ void free_context(ServerContext **context) {
     free((*context)->players);
     free(*context);
     *context = NULL;
+
+    printf("[DEBUG] Full context cleanup completed.\n");
+    fflush(stdout);
 }

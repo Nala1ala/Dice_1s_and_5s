@@ -8,15 +8,22 @@
 #include <sys/epoll.h>  // epoll_create1, epoll_ctl, epoll_even
 #include <errno.h>
 #include <time.h>
+#include <signal.h>
 
 #include "server_structs.h"
 #include "handlers.h"
+#include "helper_funcs.h"
 
 #define BIND_ADDRESS "127.0.0.1"
 #define BIND_PORT 10000
 
-int PLAYER_COUNT = 0;
-int ROOM_COUNT = 1; // room id 0 = Lobby
+volatile sig_atomic_t keep_running = 1;
+
+/* Called when server is forcibly stopped */
+void handle_sigint(int sig) {
+    (void)sig; // Silence compilator warnings
+    keep_running = 0;
+}
 
 /* Split a newline-delimited message into its command and optional payload. */
 int parse_message_type(const char *message, MessageType *type, char *payload) {
@@ -140,6 +147,7 @@ Player* get_player_by_fd(ServerContext *ctx, int fd) {
 
 // Initialize the server and release its resources when the event loop exits.
 int main(int, char**) {
+    signal(SIGINT, handle_sigint);
     int max_players = 32, max_rooms = 8;
     srand(time(NULL) ^ getpid());
 
@@ -185,7 +193,7 @@ int main(int, char**) {
 
     fd_set readfds;
 
-    while (1) {
+    while (keep_running) {
         FD_ZERO(&readfds);
         
         // Always monitor the listening socket for new connections.
@@ -207,7 +215,11 @@ int main(int, char**) {
         // Wait indefinitely until a socket becomes readable.
         int activity = select(max_fd + 1, &readfds, NULL, NULL, NULL);
         
-        if (activity < 0 && errno != EINTR) { // A signal interruption is safe to retry.
+        if (activity < 0) { 
+            if (errno == EINTR) {
+                // Signal interruption
+                continue; 
+            }
             perror("select");
             break; 
         }
@@ -314,6 +326,8 @@ int main(int, char**) {
         }
     }
 
+    printf("[DEBUG] Beginning cleanup.\n");
+    fflush(stdout);
     // Close the listening socket and release all remaining server state.
     close(server_skt);
     
