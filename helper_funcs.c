@@ -129,12 +129,18 @@ bool is_busted(int counts[7]) {
 
 int current_score(int counts[7], bool *hot_dice) {
     int score = 0;
+    int couples = 0;
 
-    // Score triples first, removing their dice before scoring individual ones
-    // and fives. A complete straight or six-of-a-kind clears all dice.
+    // Score triples first, removing their dice before scoring individual ones and fives.
+    // A complete straight or six-of-a-kind clears all dice.
+    // Add up number of doubles.
     for (int i = 1; i <= 6; i++) {
         if (counts[i] == 6) {
             score = 6000;
+            for (int i = 1; i <= 6; i++) {
+                counts[i] = 0; // Remove all dice from counts
+            }
+
             *hot_dice = true;
             return score;
         }
@@ -147,11 +153,26 @@ int current_score(int counts[7], bool *hot_dice) {
             }
             counts[i] -= 3; // Remove the three of a kind from counts
         }
+
+        if (counts[i] == 2) {
+            couples++;
+        }
+    }
+
+    // Three doubles scores as a set and uses all six dice.
+    if (couples == 3) {
+        score = 1500;
+        for (int i = 1; i <= 6; i++) {
+            counts[i] = 0; // Remove all dice from counts
+        }
+
+        *hot_dice = true;
+        return score;
     }
 
     // A straight scores as a set and uses all six dice.
     if (counts[1] == 1 && counts[2] == 1 && counts[3] == 1 && counts[4] == 1 && counts[5] == 1 && counts[6] == 1) {
-        score += 1500; // Straight
+        score += 2000; // Straight
         for (int i = 1; i <= 6; i++) {
             counts[i] = 0; // Remove all dice from counts
         }
