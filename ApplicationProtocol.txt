@@ -76,8 +76,7 @@ RolledDicePayload ::= SEQUENCE {
 	playerId	INTEGER,
 	rolledValues	UTF8String,	-- př. 2,1,4,4,3,6
 	turnScore	INTEGER,
-	busted	BOOLEAN,
-	canRoll	BOOLEAN
+	busted	BOOLEAN
 }
 
 EndTurnReqPayload ::= SEQUENCE {

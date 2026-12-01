@@ -197,7 +197,6 @@ int current_score(int counts[7], bool *hot_dice) {
 // Broadcast final scores, reset connected players, and release the room.
 int game_over(ServerContext *ctx, Room *room, int winner) {
     char pl[256] = {0};
-    int player_idx;
     char scores[128] = {0};
     int j = 0;
 
@@ -207,8 +206,6 @@ int game_over(ServerContext *ctx, Room *room, int winner) {
         if (play->state == ST_DISCONNECTED) continue;
 
         j += (j == 0) ? snprintf(scores + j, sizeof(scores) - j, "%d:%d", play->id, play->score) : snprintf(scores + j, sizeof(scores) - j, ",%d:%d", play->id, play->score);
-
-        if (play->id == winner) player_idx = i;
     }
 
     snprintf(pl, sizeof(pl), "%d|%s", winner, scores);

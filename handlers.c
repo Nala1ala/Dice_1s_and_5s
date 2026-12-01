@@ -23,7 +23,7 @@ CommandDefinition command_table[] = {
     [MSG_ROLL_DICE_REQ] = { "ROLL_DICE_REQ", true, handle_roll_dice_req },
     [MSG_CHANGE_TURN] = { "CHANGE_TURN", true, NULL },
     [MSG_END_TURN_REQ] = { "END_TURN_REQ", true, handle_end_turn_req },
-    [MSG_END_TURN_OK] = { "END_TURN_OK", false, NULL },
+    /* [MSG_END_TURN_OK] = { "END_TURN_OK", false, NULL },*/
     [MSG_ROLLED_DICE] = { "ROLLED_DICE", true, NULL },
     [MSG_RECONNECT_REQ] = { "RECONNECT_REQ", true, handle_reconnect_req },
     [MSG_RECONNECT_OK] = { "RECONNECT_OK", true, NULL },
@@ -31,7 +31,7 @@ CommandDefinition command_table[] = {
     [MSG_DISCONNECT_REQ] = { "DISCONNECT_REQ", false, handle_disconnect_req },
     [MSG_DISCONNECT_OK] = { "DISCONNECT_OK", false, NULL },
     [MSG_ERROR] = { "ERROR", true, NULL },
-    [MSG_PING] = { "PING", false, NULL },
+    [MSG_PING] = { "PING", false, handle_ping_req },
     [MSG_PONG] = { "PONG", false, NULL },
     [MSG_PLAYER_STATUS] = { "PLAYER_STATUS", false, NULL }
 };
@@ -347,6 +347,7 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
     int dice_to_throw[6] = {0};
     int dice_to_throw_count = 0;
     bool newly_locked = false;
+    bool all_cast = true;
 
     for (int i = 0; i < 6; i++) {
         if (payload[i] != '0' && payload[i] != '1') {
@@ -371,15 +372,19 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
             counts[player->dice[i]]++;
             newly_locked = true;
         }
+
+        if (player->dice[i] == 0) {
+            all_cast = false;
+        }
     }
 
-    if (!newly_locked && player->round_score != 0) {
+    if (all_cast && !newly_locked) {
         snprintf(pl, sizeof(pl), "%d|Must lock at least one die", ERR_INVALID_MESSAGE);
         handle_error(ctx, player, pl);
         return ERR_INVALID_MESSAGE;
     }
 
-    if (player->round_score == 0 && newly_locked) {
+    if (!all_cast && newly_locked) {
         snprintf(pl, sizeof(pl), "%d|Cannot lock uncast dice", ERR_INVALID_MESSAGE);
         handle_error(ctx, player, pl);
         return ERR_INVALID_MESSAGE;
@@ -680,5 +685,15 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
     msg = build_message(MSG_RECONNECT_OK, pl);
     send(this_player->socket, msg, strlen(msg), 0);
 
+    this_player->last_activity = time(NULL);
+    this_player->time_disconnected = time(NULL);
+
+    return ERR_NONE;
+}
+
+// Respond to PING with PONG
+int handle_ping_req(ServerContext *ctx, Player *player, const char *payload) {
+    char *msg = build_message(MSG_PONG, ""); 
+    send(player->socket, msg, strlen(msg), 0);
     return ERR_NONE;
 }

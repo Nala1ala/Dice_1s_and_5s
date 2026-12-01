@@ -16,6 +16,8 @@
 
 #define BIND_ADDRESS "127.0.0.1"
 #define BIND_PORT 10000
+#define ACTIVITY_TIMEOUT 45
+#define RECONNECT_TIMEOUT 60
 
 volatile sig_atomic_t keep_running = 1;
 
@@ -145,9 +147,74 @@ Player* get_player_by_fd(ServerContext *ctx, int fd) {
     return NULL;
 }
 
+void handle_short_disconnect(ServerContext *ctx, Player *p) {
+    if (ctx == NULL || p == NULL) return;
+
+    if (p->socket > 0) {
+        close(p->socket);
+        p->socket = -1;
+    }
+
+    if (p->room_id > 0) {
+        p->state = ST_TEMPORARILY_DISCONNECTED;
+        p->time_disconnected = time(NULL);
+
+        char pl[256];
+        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[SHORT_DISCONNECT]);
+        char *msg = build_message(MSG_PLAYER_STATUS, pl);
+        broadcast_to_room(ctx, p->room_id, msg);
+    } else {
+        p->state = ST_DISCONNECTED;
+    }
+}
+
+void handle_long_disconnect(ServerContext *ctx, Player *p) {
+    if (ctx == NULL || p == NULL) return;
+
+    if (p->socket > 0) {
+        close(p->socket);
+        p->socket = -1;
+    }
+
+    if (p->room_id > 0) {
+        p->state = ST_DISCONNECTED;
+        p->time_disconnected = time(NULL);
+
+        char pl[256];
+        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[LONG_DISCONNECT]);
+        char *msg = build_message(MSG_PLAYER_STATUS, pl);
+        broadcast_to_room(ctx, p->room_id, msg);
+
+        if (p->room_id <= ctx->max_rooms) {
+            Room *room = ctx->rooms[p->room_id - 1];
+            if (room != NULL) {
+                int connected = 0;
+                Player *last_play = NULL;
+                for(int r = 0; r < room->capacity; r++) {
+                    if (room->players[r] && room->players[r]->state != ST_DISCONNECTED) {
+                        connected++;
+                        last_play = room->players[r];
+                    }
+                }
+                
+                if (connected < 2 && last_play != NULL && room->playing) {
+                    game_over(ctx, room, last_play->id);
+                } else if (connected < 2) {
+                    destroy_room(ctx, p->room_id);
+                } else if (room->active_player == p->id) {
+                    change_turn(ctx, room, p->id);
+                }
+            }
+        }
+    } else {
+        p->state = ST_DISCONNECTED;
+    }
+}
+
 // Initialize the server and release its resources when the event loop exits.
 int main(int, char**) {
     signal(SIGINT, handle_sigint);
+    signal(SIGPIPE, SIG_IGN);
     int max_players = 32, max_rooms = 8;
     srand(time(NULL) ^ getpid());
 
@@ -195,6 +262,10 @@ int main(int, char**) {
 
     while (keep_running) {
         FD_ZERO(&readfds);
+
+        struct timeval tv;
+        tv.tv_sec = 1;
+        tv.tv_usec = 0;
         
         // Always monitor the listening socket for new connections.
         FD_SET(server_skt, &readfds);
@@ -213,7 +284,7 @@ int main(int, char**) {
         }
 
         // Wait indefinitely until a socket becomes readable.
-        int activity = select(max_fd + 1, &readfds, NULL, NULL, NULL);
+        int activity = select(max_fd + 1, &readfds, NULL, NULL, &tv);
         
         if (activity < 0) { 
             if (errno == EINTR) {
@@ -282,45 +353,53 @@ int main(int, char**) {
                     printf("Client disconnected (FD %d, ID %d).\n", p->socket, p->id);
                     
                     // Keep the player record so an in-game player can reconnect.
-                    close(p->socket);
-                    p->socket = -1;
-                    
-                    if (p->room_id > 0) {
-                        p->state = ST_TEMPORARILY_DISCONNECTED;
-
-                        char pl[256];
-                        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[SHORT_DISCONNECT]);
-                        char *msg = build_message(MSG_PLAYER_STATUS, pl);
-                        broadcast_to_room(ctx, p->room_id, msg);
-                    } else {
-                        p->state = ST_DISCONNECTED;
-                    }
+                    handle_short_disconnect(ctx, p);
                 } else {
+                    p->last_activity = time(NULL);
+                    
                     // Process every complete newline-terminated message in the buffer.
                     char *msg_str;
                     while ((msg_str = extract_message(p)) != NULL) {
                         // Dispatch one extracted message to its handler.
+                        printf("Received message from player %d: %s\n", p->id, msg_str);
+                        fflush(stdout);
                         int err = handle_message(ctx, p, msg_str);
-                        if (err != ERR_NONE && p->socket > 0) {
+                        /*if (err != ERR_NONE && p->socket > 0) {
                             char pl[256];
                             snprintf(pl, sizeof(pl), "%d|Received message error", err);
                             char *msg = build_message(MSG_ERROR, pl);
                             send(p->socket, msg, strlen(msg), 0);
-                            close(p->socket);
-                            p->socket = -1;
-                            p->state = ST_DISCONNECTED;
-
-                            if (p->room_id > 0) {
-                                memset(pl, 0, 256);
-                                snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[LONG_DISCONNECT]);
-                                msg = build_message(MSG_PLAYER_STATUS, pl);
-                                broadcast_to_room(ctx, p->room_id, msg);
-                            }
-                        }
+                            handle_long_disconnect(ctx, p);
+                        }*/
                         
                         // extract_message() allocates each returned message with strdup().
                         free(msg_str); 
                     }
+                }
+            }
+        }
+
+        time_t now = time(NULL);
+        
+        for (int i = 0; i < ctx->max_players; i++) {
+            Player *p = ctx->players[i];
+            if (p == NULL) continue;
+
+            // Check for ghost connections (> 45s inactive)
+            if (p->socket > 0 && p->state != ST_DISCONNECTED) {
+                if (now - p->last_activity > 45) {
+                    printf("Hrac ID %d vyprsel (Ping timeout). Zavirame socket.\n", p->id);
+                    
+                    // Disconnect inactive player
+                    handle_short_disconnect(ctx, p);
+                }
+            }
+            
+            // Check reconnection limit for temporarily disconnected players
+            if (p->state == ST_TEMPORARILY_DISCONNECTED) {
+                if (now - p->time_disconnected > 60) {
+                    printf("Hrac ID %d se nestihl vratit. Trvale odpojujeme.\n", p->id);
+                    handle_long_disconnect(ctx, p);
                 }
             }
         }

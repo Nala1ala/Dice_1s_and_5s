@@ -13,5 +13,6 @@ int handle_list_rooms_req(ServerContext *ctx, Player *player, const char *payloa
 int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload);
 int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload);
 int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload);
+int handle_ping_req(ServerContext *ctx, Player *player, const char *payload);
 
 #endif

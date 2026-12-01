@@ -84,6 +84,8 @@ Player *new_player(int socket, int id) {
   player->id = id;
   player->buffer_length = 0;
   player->room_id = -1;
+  player->last_activity = time(NULL);
+  player->time_disconnected = 0;
   memset(player->message_buffer, 0, BUFFER_SIZE);
   memset(player->dice, 0, 6 * sizeof(int));
   memset(player->locked_dice, 0, 6 * sizeof(int));
@@ -169,6 +171,7 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
            player->id, player->socket);
     fflush(stdout);
 
+    // If the player is a member of a room, remove them from it.
     if (player->room_id > 0 && player->room_id <= ctx->max_rooms) {
         Room *room = ctx->rooms[player->room_id - 1];
         if (room != NULL) {

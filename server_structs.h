@@ -2,6 +2,7 @@
 #define SERVER_STRUCTS_H
 
 #include <stdbool.h>
+#include <time.h>
 
 #define BUFFER_SIZE 1024
 
@@ -79,7 +80,7 @@ typedef enum e_message_type {
   MSG_ROLL_DICE_REQ,
   MSG_CHANGE_TURN,
   MSG_END_TURN_REQ,
-  MSG_END_TURN_OK,
+  /* MSG_END_TURN_OK, */
   MSG_ROLLED_DICE,
   MSG_RECONNECT_REQ,
   MSG_RECONNECT_OK,
@@ -110,6 +111,8 @@ typedef struct {
   int room_id; /* Zero for the lobby; positive IDs identify rooms. */
   int dice[6];
   int locked_dice[6];
+  time_t last_activity;
+  time_t time_disconnected;
 } Player;
 
 /* Game settings and player seats for one room. */
