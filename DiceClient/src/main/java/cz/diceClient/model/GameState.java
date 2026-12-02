@@ -2,6 +2,7 @@ package cz.diceClient.model;
 
 import java.util.*;
 
+/** Mutable snapshot of the client's session, room, players, and current turn. */
 public class GameState {
     private PlayerState state = PlayerState.DISCONNECTED;
 

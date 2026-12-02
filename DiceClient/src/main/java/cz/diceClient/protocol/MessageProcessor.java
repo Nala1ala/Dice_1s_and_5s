@@ -1,5 +1,6 @@
 package cz.diceClient.protocol;
 
+/** Encodes and decodes the delimiter-separated wire protocol. */
 public final class MessageProcessor {
     private static String DELIMITER = "|";
     private static  String DELIMITER_REGEX = "\\|";
@@ -25,7 +26,6 @@ public final class MessageProcessor {
             return type;
         }
 
-        System.out.println(type + DELIMITER + String.join(DELIMITER, args));
         return  type + DELIMITER + String.join(DELIMITER, args);
     }
 }

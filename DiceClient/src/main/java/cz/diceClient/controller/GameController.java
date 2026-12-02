@@ -15,9 +15,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
+/** Coordinates user actions, game state, and the server protocol. */
 public class GameController implements ServerConnection {
     private static final int RECONNECT_INTERVAL_SEC = 3;
-    private static final int MAX_RECONNECT_ATTEMPTS = 20; // 60s okno serveru
+    private static final int MAX_RECONNECT_ATTEMPTS = 20; // The server keeps sessions available for about 60 seconds.
 
     private final NetworkClient network;
     private final GameState gameState;
@@ -38,7 +39,7 @@ public class GameController implements ServerConnection {
     }
 
     // =========================================================================
-    // Vysokoúrovňové akce volané z UI (bez znalosti síťového protokolu)
+    // High-level actions called by the UI without exposing protocol details.
     // =========================================================================
 
     public synchronized void connectAndLogin(String host, int port, String username) {
@@ -53,7 +54,7 @@ public class GameController implements ServerConnection {
             }
             network.send(MessageProcessor.createMessage("CONNECT_REQ", new String[]{username}));
         } catch (IOException e) {
-            uiListener.onServerError(-1, "Nepodařilo se připojit k serveru: " + e.getMessage());
+            uiListener.onServerError(-1, "Could not connect to the server: " + e.getMessage());
         }
     }
 
@@ -82,7 +83,7 @@ public class GameController implements ServerConnection {
 
     public synchronized void leaveRoom() {
         if (!gameState.getState().isInRoom()) {
-            uiListener.onInfoMessage("Nejste v žádné místnosti.");
+            uiListener.onInfoMessage("You are not in a room.");
             return;
         }
         network.send(MessageProcessor.createMessage("LEAVE_ROOM_REQ", new  String[] {}));
@@ -116,7 +117,7 @@ public class GameController implements ServerConnection {
         stopReconnectLoop();
 
         if (network.isConnected()) {
-            // Pošleme žádost o řádné odpojení; úklid dokončí DISCONNECT_OK (nebo onDisconnected)
+            // Ask the server to disconnect cleanly; DISCONNECT_OK or onDisconnected completes cleanup.
             network.send(MessageProcessor.createMessage("DISCONNECT_REQ", new String[]{}));
         } else {
             gameState.resetAll();
@@ -125,14 +126,14 @@ public class GameController implements ServerConnection {
     }
 
     // =========================================================================
-    // Události přicházející ze síťové vrstvy (NetworkClient)
+    // Events received from the network layer (NetworkClient).
     // =========================================================================
 
     @Override
     public synchronized void onConnected() {
         stopReconnectLoop();
         if (gameState.getState() == PlayerState.RECONNECTING && gameState.getSessionKey() != null) {
-            uiListener.onInfoMessage("Spojení obnoveno, posílám žádost o návrat do hry...");
+            uiListener.onInfoMessage("Connection restored; requesting session recovery...");
             network.send(MessageProcessor.createMessage("RECONNECT_REQ", new String[] { String.valueOf(gameState.getMyPlayerId()), gameState.getSessionKey() }));
         } else {
             gameState.setState(PlayerState.CONNECTED);
@@ -157,11 +158,11 @@ public class GameController implements ServerConnection {
     public synchronized void onDisconnected(String reason) {
         PlayerState current = gameState.getState();
 
-        // Pokud byl hráč přihlášený a nešlo o ruční odpojení, spustíme auto-reconnect
+        // Automatically reconnect if the player was logged in and did not disconnect manually.
         if (!manualDisconnect && current != PlayerState.DISCONNECTED && current != PlayerState.CONNECTED) {
             if (current != PlayerState.RECONNECTING) {
                 gameState.setState(PlayerState.RECONNECTING);
-                uiListener.onInfoMessage("Výpadek spojení (" + reason + "). Pokouším se o znovupřipojení...");
+                uiListener.onInfoMessage("Connection lost (" + reason + "). Attempting to reconnect...");
                 uiListener.onStateUpdated(gameState);
                 startReconnectLoop();
             }
@@ -169,12 +170,12 @@ public class GameController implements ServerConnection {
         }
 
         gameState.resetAll();
-        uiListener.onInfoMessage("Odpojeno: " + reason);
+        uiListener.onInfoMessage("Disconnected: " + reason);
         uiListener.onStateUpdated(gameState);
     }
 
     // =========================================================================
-    // Přechody stavového automatu podle zpráv ze serveru
+    // Apply state-machine transitions based on messages from the server.
     // =========================================================================
 
     private void handleServerMessage(Message msg) {
@@ -185,7 +186,7 @@ public class GameController implements ServerConnection {
                 String sessionKey = msg.arg(1);
 
                 gameState.initSession(playerId, sessionKey);
-                uiListener.onInfoMessage("Přihlášen jako " + gameState.getMyUsername() + " (ID " + playerId + ")");
+                uiListener.onInfoMessage("Logged in as " + gameState.getMyUsername() + " (ID " + playerId + ")");
                 enterLobby();
             }
 
@@ -203,7 +204,7 @@ public class GameController implements ServerConnection {
             case "LIST_ROOMS_RESP" -> {
                 List<RoomInfo> rooms = parseRoomList(msg.arg(0));
                 gameState.setAvailableRooms(rooms);
-                uiListener.onInfoMessage("Načten seznam místností (" + rooms.size() + ").");
+                uiListener.onInfoMessage("Loaded room list (" + rooms.size() + " rooms).");
                 uiListener.onStateUpdated(gameState);
             }
 
@@ -238,7 +239,7 @@ public class GameController implements ServerConnection {
             }
 
             case "ROLLED_DICE" -> {
-                // Formát: ROLLED_DICE|<player_id>|<d1,d2,d3,d4,d5,d6>|<total_turn_score>|<TRUE/FALSE>
+                // Format: ROLLED_DICE|<player_id>|<d1,d2,d3,d4,d5,d6>|<total_turn_score>|<TRUE/FALSE>
                 int rollerId = Integer.parseInt(msg.arg(0));
                 int[] rolled = parseDiceArray(msg.arg(1));
                 int turnScore = Integer.parseInt(msg.arg(2));
@@ -249,7 +250,7 @@ public class GameController implements ServerConnection {
                 gameState.setCurrentTurnScore(turnScore);
                 gameState.setLastRollBusted(busted);
 
-                // U cizího hodu nebo při hot-dice synchronizujeme zámky
+                // Synchronize locked dice after another player's roll or a hot-dice roll.
                 if (busted) {
                     for (int i = 0; i < 6; i++) gameState.setLockedDie(i, false);
                 }
@@ -270,9 +271,9 @@ public class GameController implements ServerConnection {
             }
 
             case "GAME_OVER" -> {
-                // Formát: GAME_OVER|<winner_id>|<scores...>
+                // Format: GAME_OVER|<winner_id>|<scores...>
                 int winnerId = Integer.parseInt(msg.arg(0));
-                uiListener.onInfoMessage("Konec hry! Vítěz: hráč ID " + winnerId);
+                uiListener.onInfoMessage("Game over! Winner: player ID " + winnerId);
                 gameState.resetRoomAndTurn();
                 enterLobby();
             }
@@ -280,9 +281,9 @@ public class GameController implements ServerConnection {
             case "DISCONNECT_OK" -> {
                 manualDisconnect = true;
                 stopReconnectLoop();
-                network.disconnect("Řádné odhlášení potvrzeno serverem");
+                network.disconnect("Clean logout confirmed by the server");
                 gameState.resetAll();
-                uiListener.onInfoMessage("Odhlášení proběhlo v pořádku.");
+                uiListener.onInfoMessage("Logged out successfully.");
                 uiListener.onStateUpdated(gameState);
             }
 
@@ -292,14 +293,14 @@ public class GameController implements ServerConnection {
                 int roomId = Integer.parseInt(msg.arg(0));
 
                 if (roomId <= 0 || msg.args().length < 2) {
-                    // Hráč byl před výpadkem pouze v lobby
+                    // The player was in the lobby when the connection was lost.
                     gameState.resetRoomAndTurn();
                     enterLobby();
                 } else {
                     gameState.setRoomId(roomId);
                     applyGameStateRecovery(msg);
                 }
-                uiListener.onInfoMessage("Znovupřipojení úspěšné.");
+                uiListener.onInfoMessage("Reconnected successfully.");
                 uiListener.onStateUpdated(gameState);
             }
 
@@ -309,12 +310,12 @@ public class GameController implements ServerConnection {
                 uiListener.onServerError(code, text);
             }
 
-            default -> uiListener.onInfoMessage("Neznámá zpráva ze serveru: " + msg.type());
+            default -> uiListener.onInfoMessage("Unknown message from server: " + msg.type());
         }
     }
 
     // =========================================================================
-    // Pomocné metody a smyčka pro automatický reconnect
+    // Helpers and the automatic reconnect loop.
     // =========================================================================
 
     private void enterRoom(int roomId, int scoreLimit, int capacity) {
@@ -327,7 +328,7 @@ public class GameController implements ServerConnection {
         gameState.getRoomPlayersMap().put(myId, new PlayerInfo(myId, gameState.getMyUsername(), 0, true));
 
         gameState.setState(PlayerState.WAITING_IN_ROOM);
-        uiListener.onInfoMessage("Vstoupil jste do místnosti č. " + roomId);
+        uiListener.onInfoMessage("Joined room #" + roomId);
         uiListener.onStateUpdated(gameState);
     }
 
@@ -355,7 +356,7 @@ public class GameController implements ServerConnection {
                 stopReconnectLoop();
                 synchronized (this) {
                     gameState.resetAll();
-                    uiListener.onServerError(-1, "Nepodařilo se obnovit spojení v časovém limitu.");
+                    uiListener.onServerError(-1, "Could not restore the connection before the timeout.");
                     uiListener.onStateUpdated(gameState);
                 }
                 return;
@@ -363,7 +364,7 @@ public class GameController implements ServerConnection {
             try {
                 network.connect(serverHost, serverPort);
             } catch (IOException ignored) {
-                // Další pokus proběhne za RECONNECT_INTERVAL_SEC
+                // The next attempt will run after RECONNECT_INTERVAL_SEC.
             }
         }, RECONNECT_INTERVAL_SEC, RECONNECT_INTERVAL_SEC, TimeUnit.SECONDS);
     }
@@ -377,7 +378,7 @@ public class GameController implements ServerConnection {
 
     private boolean requireState(PlayerState expected) {
         if (gameState.getState() != expected) {
-            uiListener.onServerError(-1, "Akce není povolena ve stavu " + gameState.getState());
+            uiListener.onServerError(-1, "This action is not allowed in state " + gameState.getState());
             return false;
         }
         return true;
@@ -403,7 +404,7 @@ public class GameController implements ServerConnection {
                 if (p != null) {
                     gameState.getRoomPlayersMap().put(id, p.withScore(score));
                 } else {
-                    gameState.getRoomPlayersMap().put(id, new PlayerInfo(id, "Hráč " + id, score, true));
+                    gameState.getRoomPlayersMap().put(id, new PlayerInfo(id, "Player " + id, score, true));
                 }
             }
         }
@@ -439,7 +440,7 @@ public class GameController implements ServerConnection {
                 if (existing != null) {
                     gameState.getRoomPlayersMap().put(id, existing.withScore(score));
                 } else {
-                    gameState.getRoomPlayersMap().put(id, new PlayerInfo(id, "Hráč " + id, score, true));
+                    gameState.getRoomPlayersMap().put(id, new PlayerInfo(id, "Player " + id, score, true));
                 }
             }
         }
@@ -463,14 +464,14 @@ public class GameController implements ServerConnection {
         String[] states = csv.split(",");
         for (int i = 0; i < Math.min(6, states.length); i++) {
             String s = states[i].trim();
-            // Kostka je zamčená/odložená, pokud její stav není "0"
+            // A die is locked or set aside when its state is not "0".
             boolean locked = !"0".equals(s);
             gameState.setLockedDie(i, locked);
         }
     }
 
     private void applyGameStateRecovery(Message msg) {
-        // Příklad formátu: scoreLimit|activePlayerId|id:score,...|roundScore|die1_val,die2_val,...|die1_state,die2_state,...
+        // Example format: scoreLimit|activePlayerId|id:score,...|roundScore|die1_val,die2_val,...|die1_state,die2_state,...
         // 0: roomId, 1: scoreLimit, 2: activePlayerId, 3: id:score,...,
         // 4: roundScore, 5: die1_val,..., 6: die1_state,...
         int scoreLimit = Integer.parseInt(msg.arg(1));
@@ -480,15 +481,15 @@ public class GameController implements ServerConnection {
         gameState.resetTurn();
         gameState.setActivePlayerId(activeId);
 
-        // Ujistíme se, že v mapě je lokální hráč se svou přezdívkou
+        // Ensure the local player and username are present in the player map.
         int myId = gameState.getMyPlayerId();
         gameState.getRoomPlayersMap().putIfAbsent(
                 myId,
                 new PlayerInfo(myId, gameState.getMyUsername(), 0, true)
         );
 
-        // Aktualizuje skóre u existujících hráčů (přezdívky zůstanou zachované);
-        // pokud některý spoluhráč v mapě chybí, doplní ho jako "Hráč <id>"
+        // Update existing player scores while preserving usernames. Add a placeholder
+        // username for any player who is missing from the map.
         if (msg.args().length > 3 && !msg.arg(3).isBlank()) {
             parsePlayerScores(msg.arg(3));
         }

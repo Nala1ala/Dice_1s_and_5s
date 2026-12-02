@@ -3,6 +3,7 @@ package cz.diceClient.model;
 import java.util.EnumSet;
 import java.util.Set;
 
+/** Connection and gameplay states used by the client state machine. */
 public enum PlayerState {
     DISCONNECTED,
     CONNECTED,

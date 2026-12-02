@@ -1,5 +1,6 @@
 package cz.diceClient.model;
 
+/** Public information about a player in a room. */
 public record PlayerInfo(
         int id,
         String username,

@@ -10,6 +10,7 @@ import cz.diceClient.model.RoomInfo;
 import java.util.Arrays;
 import java.util.Scanner;
 
+/** Command-line entry point and renderer for the dice game client. */
 public class DiceClient implements GameListener {
     private final GameController controller;
 
@@ -38,7 +39,7 @@ public class DiceClient implements GameListener {
                     switch (cmd) {
                         case "help" -> printHelp();
                         case "connect" -> {
-                            // connect <host> <port> <username> nebo zkráceně: connect <username>
+                            // Use the local server defaults when only a username is supplied.
                             if (parts.length == 2) {
                                 controller.connectAndLogin("127.0.0.1", 10000, parts[1]);
                             } else if (parts.length >= 4) {
@@ -63,7 +64,7 @@ public class DiceClient implements GameListener {
                         case "leave" -> controller.leaveRoom();
                         case "toggle" -> {
                             if (parts.length < 2) {
-                                System.out.println("Usage: toggle <index_0_az_5>");
+                                System.out.println("Usage: toggle <index_0_to_5>");
                             } else {
                                 controller.toggleDieSelection(Integer.parseInt(parts[1]));
                             }
@@ -86,15 +87,15 @@ public class DiceClient implements GameListener {
     private void printHelp() {
         System.out.println("""
                 Available commands:
-                  connect <host> <port> <name>   - connection and login (or jen: connect <name> for 127.0.0.1:10000)
+                  connect <host> <port> <name>   - connect and log in (or connect <name> for 127.0.0.1:10000)
                   rooms                          - list rooms (LIST_ROOMS_REQ)
                   create <capacity> <limit>      - room creation (CREATE_ROOM_REQ)
                   join <roomId>                  - enter room (JOIN_ROOM_REQ)
                   leave                          - exit room (LEAVE_ROOM_REQ)
-                  toggle <0-5>                   - toggle one bit within mask (0/1)
-                  roll                           - cast dice with current mask (ROLL_DICE_REQ)
-                  end                            - end turn with current mask (END_TURN_REQ)
-                  quit                           - correct logout and termination (DISCONNECT_REQ)
+                  toggle <0-5>                   - toggle one die selection
+                  roll                           - roll dice using the current selection (ROLL_DICE_REQ)
+                  end                            - end your turn and bank points (END_TURN_REQ)
+                  quit                           - log out and exit (DISCONNECT_REQ)
                 """);
     }
 
@@ -105,7 +106,7 @@ public class DiceClient implements GameListener {
         if (state.getState() == PlayerState.LOBBY) {
             System.out.println("  Logged in as: " + state.getMyUsername() + " (ID " + state.getMyPlayerId() + ")");
             if (state.getAvailableRooms().isEmpty()) {
-                System.out.println("  Play rooms: (no rooms present – to reload enter 'rooms')");
+                System.out.println("  Rooms: (none available; enter 'rooms' to refresh)");
             } else {
                 for (RoomInfo r : state.getAvailableRooms()) {
                     System.out.printf("  Play room #%d | players: %d/%d | limit: %d | playing: %s%n",
@@ -113,7 +114,7 @@ public class DiceClient implements GameListener {
                 }
             }
         } else if (state.getState().isInRoom()) {
-            System.out.printf("  Play room #%d (limit %d) | Players:%n", state.getRoomId(), state.getScoreLimit());
+            System.out.printf("  Room #%d (limit %d) | Players:%n", state.getRoomId(), state.getScoreLimit());
             for (PlayerInfo p : state.getRoomPlayers()) {
                 String meTag = (p.id() == state.getMyPlayerId()) ? " [ME]" : "";
                 String activeTag = (p.id() == state.getActivePlayerId()) ? " <-- ACTIVE" : "";

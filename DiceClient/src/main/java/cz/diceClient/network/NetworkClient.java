@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
+/** Manages the TCP connection, message reader, and heartbeat lifecycle. */
 public class NetworkClient {
     private static final int CONNECT_TIMEOUT_MS = 5000;
     private static final long PING_INTERVAL_SEC = 15;
@@ -49,12 +50,12 @@ public class NetworkClient {
         if (!connected.get() || out == null) {
             return;
         }
-        // ending character is always \n
+        // Protocol messages are terminated by a newline.
         out.print(rawMessage + "\n");
         out.flush();
 
         if (out.checkError()) {
-            disconnect("Chyba při zápisu do socketu");
+            disconnect("Socket write failed");
         }
     }
 
@@ -71,7 +72,7 @@ public class NetworkClient {
             try {
                 String line;
                 while (connected.get() && (line = in.readLine()) != null) {
-                    // Každá přijatá zpráva potvrzuje, že spojení žije
+                    // Any received message confirms that the connection is alive.
                     lastPongTime.set(System.currentTimeMillis());
                     listener.onMessageReceived(line);
                 }
@@ -109,7 +110,7 @@ public class NetworkClient {
     }
 
     public void disconnect(String reason) {
-        // compareAndSet -> cleanup and callback at the same time
+        // Only one caller performs cleanup and notifies the listener.
         if (!connected.compareAndSet(true, false)) {
             return;
         }
