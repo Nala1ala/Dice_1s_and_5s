@@ -239,7 +239,7 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
     if (err == ERR_NONE) {
         char pl[256];
         snprintf(pl, sizeof(pl), "%d|%d", room->room_id, room->capacity);
-        msg = build_message(MSG_JOIN_ROOM_OK, pl);
+        msg = build_message(MSG_JOIN_ROOM_OK, "");
         send(player->socket, msg, strlen(msg), 0);
 
         // A room begins play as soon as its final seat is occupied.

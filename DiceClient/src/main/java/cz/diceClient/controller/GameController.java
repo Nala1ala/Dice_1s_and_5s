@@ -185,9 +185,8 @@ public class GameController implements ServerConnection {
                 String sessionKey = msg.arg(1);
 
                 gameState.initSession(playerId, sessionKey);
-                gameState.setState(PlayerState.LOBBY);
                 uiListener.onInfoMessage("Přihlášen jako " + gameState.getMyUsername() + " (ID " + playerId + ")");
-                uiListener.onStateUpdated(gameState);
+                enterLobby();
             }
 
             case "CREATE_ROOM_OK" -> {
@@ -198,8 +197,7 @@ public class GameController implements ServerConnection {
 
             case "LEAVE_ROOM_OK" -> {
                 gameState.resetRoomAndTurn();
-                gameState.setState(PlayerState.LOBBY);
-                uiListener.onStateUpdated(gameState);
+                enterLobby();
             }
 
             case "LIST_ROOMS_RESP" -> {
@@ -276,8 +274,7 @@ public class GameController implements ServerConnection {
                 int winnerId = Integer.parseInt(msg.arg(0));
                 uiListener.onInfoMessage("Konec hry! Vítěz: hráč ID " + winnerId);
                 gameState.resetRoomAndTurn();
-                gameState.setState(PlayerState.LOBBY);
-                uiListener.onStateUpdated(gameState);
+                enterLobby();
             }
 
             case "DISCONNECT_OK" -> {
@@ -297,7 +294,7 @@ public class GameController implements ServerConnection {
                 if (roomId <= 0 || msg.args().length < 2) {
                     // Hráč byl před výpadkem pouze v lobby
                     gameState.resetRoomAndTurn();
-                    gameState.setState(PlayerState.LOBBY);
+                    enterLobby();
                 } else {
                     gameState.setRoomId(roomId);
                     applyGameStateRecovery(msg);
@@ -332,6 +329,12 @@ public class GameController implements ServerConnection {
         gameState.setState(PlayerState.WAITING_IN_ROOM);
         uiListener.onInfoMessage("Vstoupil jste do místnosti č. " + roomId);
         uiListener.onStateUpdated(gameState);
+    }
+
+    private void enterLobby() {
+        gameState.clearAvailableRooms();
+        gameState.setState(PlayerState.LOBBY);
+        requestRoomList();
     }
 
     private void startReconnectLoop() {

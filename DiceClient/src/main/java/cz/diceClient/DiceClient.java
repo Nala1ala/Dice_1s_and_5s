@@ -44,7 +44,7 @@ public class DiceClient implements GameListener {
                             } else if (parts.length >= 4) {
                                 controller.connectAndLogin(parts[1], Integer.parseInt(parts[2]), parts[3]);
                             } else {
-                                System.out.println("Použití: connect <host> <port> <username> nebo connect <username>");
+                                System.out.println("Usage: connect <host> <port> <username> or connect <username>");
                             }
                         }
                         case "rooms" -> controller.requestRoomList();
@@ -55,7 +55,7 @@ public class DiceClient implements GameListener {
                         }
                         case "join" -> {
                             if (parts.length < 2) {
-                                System.out.println("Použití: join <roomId>");
+                                System.out.println("Usage: join <roomId>");
                             } else {
                                 controller.joinRoom(Integer.parseInt(parts[1]));
                             }
@@ -63,7 +63,7 @@ public class DiceClient implements GameListener {
                         case "leave" -> controller.leaveRoom();
                         case "toggle" -> {
                             if (parts.length < 2) {
-                                System.out.println("Použití: toggle <index_0_az_5>");
+                                System.out.println("Usage: toggle <index_0_az_5>");
                             } else {
                                 controller.toggleDieSelection(Integer.parseInt(parts[1]));
                             }
@@ -74,10 +74,10 @@ public class DiceClient implements GameListener {
                             controller.disconnectCleanly();
                             return;
                         }
-                        default -> System.out.println("Neznámý příkaz. Napište 'help'.");
+                        default -> System.out.println("Unknown command. Enter 'help'.");
                     }
                 } catch (NumberFormatException e) {
-                    System.out.println("Chybný formát čísla v parametru.");
+                    System.out.println("Incorrect number format within parameter.");
                 }
             }
         }
@@ -85,47 +85,47 @@ public class DiceClient implements GameListener {
 
     private void printHelp() {
         System.out.println("""
-                Dostupné příkazy:
-                  connect <host> <port> <jmeno>  - připojení a login (nebo jen: connect <jmeno> pro 127.0.0.1:10000)
-                  rooms                          - výpis místností (LIST_ROOMS_REQ)
-                  create <kapacita> <limit>      - vytvoření místnosti (CREATE_ROOM_REQ)
-                  join <roomId>                  - vstup do místnosti (JOIN_ROOM_REQ)
-                  leave                          - opuštění místnosti (LEAVE_ROOM_REQ)
-                  toggle <0-5>                   - přepnutí bitu masky kostky (0/1)
-                  roll                           - hod kostkami s aktuální maskou (ROLL_DICE_REQ)
-                  end                            - ukončení tahu s aktuální maskou (END_TURN_REQ)
-                  quit                           - řádné odhlášení a ukončení (DISCONNECT_REQ)
+                Available commands:
+                  connect <host> <port> <name>   - connection and login (or jen: connect <name> for 127.0.0.1:10000)
+                  rooms                          - list rooms (LIST_ROOMS_REQ)
+                  create <capacity> <limit>      - room creation (CREATE_ROOM_REQ)
+                  join <roomId>                  - enter room (JOIN_ROOM_REQ)
+                  leave                          - exit room (LEAVE_ROOM_REQ)
+                  toggle <0-5>                   - toggle one bit within mask (0/1)
+                  roll                           - cast dice with current mask (ROLL_DICE_REQ)
+                  end                            - end turn with current mask (END_TURN_REQ)
+                  quit                           - correct logout and termination (DISCONNECT_REQ)
                 """);
     }
 
     @Override
     public synchronized void onStateUpdated(GameState state) {
-        System.out.println("\n=== STAV: " + state.getState() + " ===");
+        System.out.println("\n=== STATE: " + state.getState() + " ===");
 
         if (state.getState() == PlayerState.LOBBY) {
-            System.out.println("  Přihlášen jako: " + state.getMyUsername() + " (ID " + state.getMyPlayerId() + ")");
+            System.out.println("  Logged in as: " + state.getMyUsername() + " (ID " + state.getMyPlayerId() + ")");
             if (state.getAvailableRooms().isEmpty()) {
-                System.out.println("  Místnosti: (žádné nebo nenačtené – zadejte 'rooms')");
+                System.out.println("  Play rooms: (no rooms present – to reload enter 'rooms')");
             } else {
                 for (RoomInfo r : state.getAvailableRooms()) {
-                    System.out.printf("  Místnost #%d | hráči: %d/%d | limit: %d | hraje se: %s%n",
+                    System.out.printf("  Play room #%d | players: %d/%d | limit: %d | playing: %s%n",
                             r.roomId(), r.playerCount(), r.capacity(), r.scoreLimit(), r.playing());
                 }
             }
         } else if (state.getState().isInRoom()) {
-            System.out.printf("  Místnost #%d (limit %d) | Hráči:%n", state.getRoomId(), state.getScoreLimit());
+            System.out.printf("  Play room #%d (limit %d) | Players:%n", state.getRoomId(), state.getScoreLimit());
             for (PlayerInfo p : state.getRoomPlayers()) {
-                String meTag = (p.id() == state.getMyPlayerId()) ? " [JÁ]" : "";
-                String activeTag = (p.id() == state.getActivePlayerId()) ? " <-- NA TAHU" : "";
+                String meTag = (p.id() == state.getMyPlayerId()) ? " [ME]" : "";
+                String activeTag = (p.id() == state.getActivePlayerId()) ? " <-- ACTIVE" : "";
                 String onlineTag = p.connected() ? "" : " (OFFLINE)";
-                System.out.printf("    ID %d: %-12s | skóre: %d%s%s%s%n",
+                System.out.printf("    ID %d: %-12s | score: %d%s%s%s%n",
                         p.id(), p.username(), p.totalScore(), meTag, activeTag, onlineTag);
             }
 
             if (state.getState() == PlayerState.PLAYING_ACTIVE || state.getState() == PlayerState.PLAYING_PASSIVE) {
-                System.out.println("  Kostky:       " + Arrays.toString(state.getDice()));
-                System.out.println("  Maska kostek: " + state.buildDiceMask());
-                System.out.printf("  Skóre tahu: %d | Busted: %s", state.getCurrentTurnScore(), state.isLastRollBusted());
+                System.out.println("  Dice:       " + Arrays.toString(state.getDice()));
+                System.out.println("  Dice mask: " + state.buildDiceMask());
+                System.out.printf("  Turn score: %d | Busted: %s", state.getCurrentTurnScore(), state.isLastRollBusted());
             }
         }
         System.out.print("> ");
@@ -139,7 +139,7 @@ public class DiceClient implements GameListener {
 
     @Override
     public synchronized void onServerError(int code, String message) {
-        System.out.println("\n[CHYBA SERVERU " + code + "] " + message);
+        System.out.println("\n[SERVER ERROR " + code + "] " + message);
         System.out.print("> ");
     }
 }

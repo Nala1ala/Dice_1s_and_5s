@@ -70,6 +70,10 @@ public class GameState {
         resetTurn();
     }
 
+    public void clearAvailableRooms() {
+        this.availableRooms.clear();
+    }
+
     public void resetAll() {
         this.myPlayerId = -1;
         this.myUsername = null;
