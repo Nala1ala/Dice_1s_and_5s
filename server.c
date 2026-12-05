@@ -147,72 +147,25 @@ Player* get_player_by_fd(ServerContext *ctx, int fd) {
     return NULL;
 }
 
-void handle_short_disconnect(ServerContext *ctx, Player *p) {
-    if (ctx == NULL || p == NULL) return;
-
-    if (p->socket > 0) {
-        close(p->socket);
-        p->socket = -1;
-    }
-
-    if (p->room_id > 0) {
-        p->state = ST_TEMPORARILY_DISCONNECTED;
-        p->time_disconnected = time(NULL);
-
-        char pl[256];
-        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[SHORT_DISCONNECT]);
-        char *msg = build_message(MSG_PLAYER_STATUS, pl);
-        broadcast_to_room(ctx, p->room_id, msg);
-    } else {
-        p->state = ST_DISCONNECTED;
-    }
-}
-
-void handle_long_disconnect(ServerContext *ctx, Player *p) {
-    if (ctx == NULL || p == NULL) return;
-
-    if (p->socket > 0) {
-        close(p->socket);
-        p->socket = -1;
-    }
-
-    if (p->room_id > 0) {
-        p->state = ST_DISCONNECTED;
-        p->time_disconnected = time(NULL);
-
-        char pl[256];
-        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[LONG_DISCONNECT]);
-        char *msg = build_message(MSG_PLAYER_STATUS, pl);
-        broadcast_to_room(ctx, p->room_id, msg);
-
-        if (p->room_id <= ctx->max_rooms) {
-            Room *room = ctx->rooms[p->room_id - 1];
-            if (room != NULL) {
-                int connected = 0;
-                Player *last_play = NULL;
-                for(int r = 0; r < room->capacity; r++) {
-                    if (room->players[r] && room->players[r]->state != ST_DISCONNECTED) {
-                        connected++;
-                        last_play = room->players[r];
-                    }
-                }
-                
-                if (connected < 2 && last_play != NULL && room->playing) {
-                    game_over(ctx, room, last_play->id);
-                } else if (connected < 2) {
-                    destroy_room(ctx, p->room_id);
-                } else if (room->active_player == p->id) {
-                    change_turn(ctx, room, p->id);
-                }
-            }
-        }
-    } else {
-        p->state = ST_DISCONNECTED;
-    }
-}
-
 // Initialize the server and release its resources when the event loop exits.
-int main(int, char**) {
+int main(int argc, char *argv[]) {
+    char *bind_address = BIND_ADDRESS;
+    int bind_port = BIND_PORT;
+
+    if (argc >= 2) {
+        bind_address = argv[1];
+    }
+    if (argc >= 3) {
+        char *endptr;
+        long port = strtol(argv[2], &endptr, 10);
+        if (*endptr == '\0' && port > 0 && port <= 65535) {
+            bind_port = (int)port;
+        } else {
+            fprintf(stderr, "Invalid port number: %s\n", argv[2]);
+            return EXIT_FAILURE;
+        }
+    }
+
     signal(SIGINT, handle_sigint);
     signal(SIGPIPE, SIG_IGN);
     int max_players = 32, max_rooms = 8;
@@ -239,9 +192,9 @@ int main(int, char**) {
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons(BIND_PORT);
+    addr.sin_port = htons(bind_port);
     
-    if (inet_pton(AF_INET, BIND_ADDRESS, &addr.sin_addr) <= 0) {
+    if (inet_pton(AF_INET, bind_address, &addr.sin_addr) <= 0) {
         perror("inet_pton");
         exit(EXIT_FAILURE);
     }
@@ -256,7 +209,7 @@ int main(int, char**) {
         exit(EXIT_FAILURE);
     }
 
-    printf("Listening on %s:%d\n", BIND_ADDRESS, BIND_PORT);
+    printf("Listening on %s:%d\n", bind_address, bind_port);
 
     fd_set readfds;
 

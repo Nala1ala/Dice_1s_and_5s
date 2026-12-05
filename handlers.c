@@ -80,12 +80,12 @@ int handle_disconnect_req(ServerContext *ctx, Player *player, const char *payloa
         return ERR_INVALID_TRANSITION;
     }
 
-    char *msg = build_message(MSG_DISCONNECT_OK, "");
-    send(player->socket, msg, strlen(msg), 0);
-
-    close(player->socket);
-    player->socket = -1;
-    player->state = ST_DISCONNECTED;
+    if (player->socket > 0) {
+       char *msg = build_message(MSG_DISCONNECT_OK, "");
+        send(player->socket, msg, strlen(msg), 0); 
+    }
+    
+    handle_long_disconnect(ctx, player);
     return ERR_NONE;
 }
 
@@ -208,7 +208,7 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
         return ERR_INVALID_MESSAGE;
     }
 
-    if (room_id <= 0 || room_id >= ctx->room_count) {
+    if (room_id <= 0 || room_id > ctx->max_rooms) {
         char pl[256];
         snprintf(pl, sizeof(pl), "%d|Room not found", ERR_ROOM_NOT_FOUND);
         msg = build_message(MSG_ERROR, pl);
@@ -569,7 +569,7 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
     }
 
     char key[32];
-    if (strlen(delimiter + 1) < 32) {
+    if (strlen(delimiter + 1) != 31) {
         snprintf(pl, sizeof(pl), "%d|Invalid session key", ERR_INVALID_MESSAGE);
         handle_error(ctx, player, pl);
         return ERR_INVALID_MESSAGE;

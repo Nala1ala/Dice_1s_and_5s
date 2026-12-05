@@ -15,16 +15,20 @@ State transitions[STATES_COUNT][EVENTS_COUNT] = {
   [ST_LOBBY][EV_DISCONNECT_REQ] = ST_DISCONNECTED,
   [ST_WAITING_IN_ROOM][EV_START_GAME] = ST_PLAYER_PASSIVE,
   [ST_WAITING_IN_ROOM][EV_LEAVE_ROOM_REQ] = ST_LOBBY,
+  [ST_WAITING_IN_ROOM][EV_DISCONNECT_REQ] = ST_DISCONNECTED,
   [ST_PLAYER_ACTIVE][EV_END_TURN_REQ] = ST_PLAYER_PASSIVE,
   [ST_PLAYER_ACTIVE][EV_ROLL_DICE_REQ] = ST_PLAYER_ACTIVE,
   [ST_PLAYER_ACTIVE][EV_ROLLED_DICE] = ST_PLAYER_PASSIVE,
   [ST_PLAYER_ACTIVE][EV_CONNECTION_LOST] = ST_TEMPORARILY_DISCONNECTED,
   [ST_PLAYER_ACTIVE][EV_GAME_OVER] = ST_LOBBY,
   [ST_PLAYER_ACTIVE][EV_CHANGE_TURN] = ST_PLAYER_PASSIVE,
+  [ST_PLAYER_ACTIVE][EV_DISCONNECT_REQ] = ST_DISCONNECTED,
   [ST_PLAYER_PASSIVE][EV_CHANGE_TURN] = ST_PLAYER_PASSIVE,
   [ST_PLAYER_PASSIVE][EV_GAME_OVER] = ST_LOBBY,
   [ST_PLAYER_PASSIVE][EV_CONNECTION_LOST] = ST_TEMPORARILY_DISCONNECTED,
+  [ST_PLAYER_PASSIVE][EV_DISCONNECT_REQ] = ST_DISCONNECTED,
   [ST_GAME_OVER][EV_LEAVE_ROOM_REQ] = ST_LOBBY,
+  [ST_GAME_OVER][EV_DISCONNECT_REQ] = ST_DISCONNECTED,
   [ST_TEMPORARILY_DISCONNECTED][EV_RECONNECT_REQ] = ST_PLAYER_PASSIVE,
   [ST_TEMPORARILY_DISCONNECTED][EV_TIMEOUT] = ST_DISCONNECTED,
 };
@@ -74,7 +78,7 @@ char *generate_session_key() {
 // Allocate a player record and initialize its connection and game state.
 Player *new_player(int socket, int id) {
   Player *player;
-  player = malloc(sizeof(Player));
+  player = calloc(1, sizeof(Player));
   player->socket = socket;
   player->state = ST_CONNECTED;
   snprintf(player->session_key, sizeof(player->session_key), "%s", generate_session_key());
@@ -94,7 +98,7 @@ Player *new_player(int socket, int id) {
 
 // Allocate the server's player and room tables.
 ServerContext *new_server_context(int max_players, int max_rooms) {
-    ServerContext *context = malloc(sizeof(ServerContext));
+    ServerContext *context = calloc(1, sizeof(ServerContext));
     context->max_players = max_players;
     context->max_rooms = max_rooms;
     context->players = calloc(max_players, sizeof(Player *));
@@ -106,7 +110,7 @@ ServerContext *new_server_context(int max_players, int max_rooms) {
 
 // Format a protocol message using the command name and optional payload.
 char *build_message(MessageType type, const char *payload) {
-  static char message[256];
+  static char message[1024];
 
   if (strlen(payload) == 0) {
     snprintf(message, sizeof(message), "%s\n", command_table[type].command_str);
@@ -199,6 +203,8 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
         player->socket = -1;
     }
 
+    int removed_id = player->id;
+
     for (int i = 0; i < ctx->max_players; i++) {
         if (ctx->players[i] == player) {
             free(ctx->players[i]);
@@ -210,7 +216,7 @@ void remove_player_from_context(ServerContext *ctx, Player *player) {
         }
     }
 
-    printf("[DEBUG] Player ID: %d successfully cleaned up.\n", player->id);
+    printf("[DEBUG] Player ID: %d successfully cleaned up.\n", removed_id);
     fflush(stdout);
 }
 
@@ -222,7 +228,7 @@ void free_context(ServerContext **context) {
     fflush(stdout);
 
     // Destroy each allocated room before freeing the room table.
-    for (int i = 1; i < (*context)->max_rooms; i++) {
+    for (int i = 0; i < (*context)->max_rooms; i++) {
         if ((*context)->rooms[i]) {
             destroy_room(*context, (*context)->rooms[i]->room_id);
         }

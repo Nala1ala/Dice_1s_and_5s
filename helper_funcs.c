@@ -296,6 +296,85 @@ int change_turn(ServerContext *ctx, Room *room, int current_player) {
     return ERR_NONE;
 }
 
+void handle_short_disconnect(ServerContext *ctx, Player *p) {
+    if (ctx == NULL || p == NULL) return;
+
+    if (p->socket > 0) {
+        close(p->socket);
+        p->socket = -1;
+    }
+
+    if (p->room_id > 0) {
+        p->state = ST_TEMPORARILY_DISCONNECTED;
+        p->time_disconnected = time(NULL);
+
+        char pl[256];
+        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[SHORT_DISCONNECT]);
+        char *msg = build_message(MSG_PLAYER_STATUS, pl);
+        broadcast_to_room(ctx, p->room_id, msg);
+    } else {
+        p->state = ST_DISCONNECTED;
+    }
+}
+
+void handle_long_disconnect(ServerContext *ctx, Player *p) {
+    if (ctx == NULL || p == NULL) return;
+
+    if (p->socket > 0) {
+        close(p->socket);
+        p->socket = -1;
+    }
+
+    if (p->room_id > 0) {
+        p->state = ST_DISCONNECTED;
+        p->time_disconnected = time(NULL);
+
+        char pl[256];
+        snprintf(pl, sizeof(pl), "%d|%s", p->id, disconnect_str[LONG_DISCONNECT]);
+        char *msg = build_message(MSG_PLAYER_STATUS, pl);
+        broadcast_to_room(ctx, p->room_id, msg);
+
+        if (p->room_id <= ctx->max_rooms) {
+            Room *room = ctx->rooms[p->room_id - 1];
+            if (room != NULL) {
+                if (!room->playing) {
+                    for (int r = 0; r < room->capacity; r++) {
+                        if (room->players[r] == p) {
+                            room->players[r] = NULL;
+                            if (room->player_count > 0) room->player_count--;
+                            break;
+                        }
+                    }
+
+                    if (room->player_count == 0) {
+                        destroy_room(ctx, p->room_id);
+                    }
+                    return;
+                }
+
+                int connected = 0;
+                Player *last_play = NULL;
+                for(int r = 0; r < room->capacity; r++) {
+                    if (room->players[r] && room->players[r]->state != ST_DISCONNECTED) {
+                        connected++;
+                        last_play = room->players[r];
+                    }
+                }
+                
+                if (connected < 2 && last_play != NULL && room->playing) {
+                    game_over(ctx, room, last_play->id);
+                } else if (connected < 2) {
+                    destroy_room(ctx, p->room_id);
+                } else if (room->active_player == p->id) {
+                    change_turn(ctx, room, p->id);
+                }
+            }
+        }
+    } else {
+        p->state = ST_DISCONNECTED;
+    }
+}
+
 // Report the error, disconnect the client, and update the game if needed.
 int handle_error(ServerContext *ctx, Player *player, char *error_msg) {
     char local_msg[1024];
@@ -304,46 +383,11 @@ int handle_error(ServerContext *ctx, Player *player, char *error_msg) {
     local_msg[len] = '\0';
     
     // Send the error before marking the client as permanently disconnected.
-    char pl[256];
-    char *msg = build_message(MSG_ERROR, local_msg);
-    send(player->socket, msg, strlen(msg), 0);
-    close(player->socket);
-    player->socket = -1;
-    player->state = ST_DISCONNECTED;
-
-    if (player->room_id > 0) {
-        memset(pl, 0, 256);
-        snprintf(pl, sizeof(pl), "%d|%s", player->id, disconnect_str[LONG_DISCONNECT]);
-        msg = build_message(MSG_PLAYER_STATUS, pl);
-        broadcast_to_room(ctx, player->room_id, msg);
-
-        Room *room = ctx->rooms[player->room_id - 1];
-
-        // Decide whether the room can continue without this player.
-        int connected_players = 0;
-        Player *last_player;
-        for (int i = 0; i < room->capacity; i++) {
-            Player *play = room->players[i];
-
-            if (play && play->state != ST_DISCONNECTED) {
-                connected_players++;
-                last_player = play;
-            }
-        }
-
-        if (connected_players < 2) {
-            if (last_player) {
-                int err = game_over(ctx, room, last_player->id);
-                return err;
-            }
-
-            destroy_room(ctx, player->room_id);
-        } else if (room->active_player == player->id) {
-            int err = change_turn(ctx, room, player->id);
-
-            return err;
-        }
+    if (player->socket > 0) {
+       char *msg = build_message(MSG_ERROR, local_msg);
+        send(player->socket, msg, strlen(msg), 0); 
     }
-
+    
+    handle_long_disconnect(ctx, player);
     return ERR_NONE;
 }
