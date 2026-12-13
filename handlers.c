@@ -1,5 +1,6 @@
 #include "handlers.h"
 #include "helper_funcs.h"
+#include "logger.h"
 
 #include <sys/socket.h> 
 #include <stdio.h>
@@ -185,6 +186,10 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
         created_room->players[0] = player;
         created_room->player_count++;
         player->room_id = created_room->room_id;
+        char log_text[128];
+        snprintf(log_text, sizeof(log_text), "Player %d created room %d (capacity %d, score limit %d).",
+                 player->id, created_room->room_id, created_room->capacity, created_room->score_limit);
+        log_message(ctx, log_text, LOG_INFO);
 
         return ERR_NONE;
     }
@@ -241,6 +246,10 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
         snprintf(pl, sizeof(pl), "%d|%d", room->room_id, room->capacity);
         msg = build_message(MSG_JOIN_ROOM_OK, "");
         send(player->socket, msg, strlen(msg), 0);
+        char log_text[96];
+        snprintf(log_text, sizeof(log_text), "Player %d joined room %d.",
+                 player->id, room->room_id);
+        log_message(ctx, log_text, LOG_INFO);
 
         // A room begins play as soon as its final seat is occupied.
         if (room->player_count == room->capacity) {
@@ -628,6 +637,7 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
         // Restore the active turn and scores when reconnecting during a game.
         if (room && room->playing) {
             if (room->active_player >= 0 && room->players[room->active_player] == this_player) {
+                log_message(ctx, "Reconnected player restored to active game state.", LOG_INFO);
                 this_player->state = ST_PLAYER_ACTIVE;
             }
 
@@ -672,12 +682,15 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
             snprintf(pl, sizeof(pl), "%d|%s", player->id, disconnect_str[RECONNECTED]);
             msg = build_message(MSG_PLAYER_STATUS, pl);
             broadcast_to_room(ctx, player->room_id, msg);
+            log_message(ctx, "Player reconnected to an active game.", LOG_INFO);
 
             return ERR_NONE;
         } else {
+            log_message(ctx, "Reconnected player restored to waiting-in-room state.", LOG_INFO);
             this_player->state = ST_WAITING_IN_ROOM;
         }
     } else {
+        log_message(ctx, "Reconnected player restored to lobby state.", LOG_INFO);
         this_player->state = ST_LOBBY;
     }
 

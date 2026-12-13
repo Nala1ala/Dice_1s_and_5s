@@ -1,5 +1,6 @@
 #include "server_structs.h"
 #include "helper_funcs.h"
+#include "logger.h"
 #include <stdlib.h>     // malloc, calloc, free
 #include <string.h>     // strlen, memset
 #include <stdio.h>      // sprintf, snprintf, printf
@@ -37,6 +38,43 @@ const char * const disconnect_str[] = {
     [RECONNECTED] = "RECONNECTED",
     [SHORT_DISCONNECT] = "SHORT_DISCONNECT",
     [LONG_DISCONNECT] = "LONG_DISCONNECT"
+};
+
+const char * const log_level_str[] = {
+    [LOG_DEBUG] = "DEBUG",
+    [LOG_INFO] = "INFO",
+    [LOG_WARNING] = "WARNING",
+    [LOG_ERROR] = "ERROR"
+};
+
+const char * const state_str[] = {
+    [ST_NOT_ALLOWED] = "ST_NOT_ALLOWED",
+    [ST_CONNECTED] = "ST_CONNECTED",
+    [ST_LOBBY] = "ST_LOBBY",
+    [ST_WAITING_IN_ROOM] = "ST_WAITING_IN_ROOM",
+    [ST_PLAYER_ACTIVE] = "ST_PLAYER_ACTIVE",
+    [ST_PLAYER_PASSIVE] = "ST_PLAYER_PASSIVE",
+    [ST_GAME_OVER] = "ST_GAME_OVER",
+    [ST_TEMPORARILY_DISCONNECTED] = "ST_TEMPORARILY_DISCONNECTED",
+    [ST_DISCONNECTED] = "ST_DISCONNECTED"
+};
+
+const char * const event_str[] = {
+    [EV_CONNECT_REQ] = "EV_CONNECT_REQ",
+    [EV_LIST_ROOMS_REQ] = "EV_LIST_ROOMS_REQ",
+    [EV_JOIN_ROOM_REQ] = "EV_JOIN_ROOM_REQ",
+    [EV_CREATE_ROOM_REQ] = "EV_CREATE_ROOM_REQ",
+    [EV_LEAVE_ROOM_REQ] = "EV_LEAVE_ROOM_REQ",
+    [EV_START_GAME] = "EV_START_GAME",
+    [EV_ROLL_DICE_REQ] = "EV_ROLL_DICE_REQ",
+    [EV_CHANGE_TURN] = "EV_CHANGE_TURN",
+    [EV_END_TURN_REQ] = "EV_END_TURN_REQ",
+    [EV_ROLLED_DICE] = "EV_ROLLED_DICE",
+    [EV_RECONNECT_REQ] = "EV_RECONNECT_REQ",
+    [EV_GAME_OVER] = "EV_GAME_OVER",
+    [EV_DISCONNECT_REQ] = "EV_DISCONNECT_REQ",
+    [EV_CONNECTION_LOST] = "EV_CONNECTION_LOST",
+    [EV_TIMEOUT] = "EV_TIMEOUT"
 };
 
 // Return the resulting state for an event, or ST_NOT_ALLOWED if it is invalid.
@@ -77,8 +115,10 @@ char *generate_session_key() {
 
 // Allocate a player record and initialize its connection and game state.
 Player *new_player(int socket, int id) {
-  Player *player;
-  player = calloc(1, sizeof(Player));
+  Player *player = calloc(1, sizeof(Player));
+  if (player == NULL) {
+    return NULL;
+  }
   player->socket = socket;
   player->state = ST_CONNECTED;
   snprintf(player->session_key, sizeof(player->session_key), "%s", generate_session_key());
@@ -99,12 +139,29 @@ Player *new_player(int socket, int id) {
 // Allocate the server's player and room tables.
 ServerContext *new_server_context(int max_players, int max_rooms) {
     ServerContext *context = calloc(1, sizeof(ServerContext));
+    if (context == NULL) {
+        return NULL;
+    }
     context->max_players = max_players;
     context->max_rooms = max_rooms;
     context->players = calloc(max_players, sizeof(Player *));
     context->rooms = calloc(max_rooms, sizeof(Room *));
+    if (context->players == NULL || context->rooms == NULL) {
+        free(context->players);
+        free(context->rooms);
+        free(context);
+        return NULL;
+    }
     context->room_count = 1;
     context->player_count = 0;
+    context->log_filename = create_new_log_file();
+    if (context->log_filename == NULL) {
+        free(context->players);
+        free(context->rooms);
+        free(context);
+        return NULL;
+    }
+    context->log_level = LOG_INFO;
     return context;
 }
 
@@ -123,9 +180,22 @@ char *build_message(MessageType type, const char *payload) {
 
 // Apply a state transition, disconnecting clients that attempt invalid events.
 int process_client_event(ServerContext *ctx, Player *player, Event event) {
+    if (player == NULL || (unsigned int)player->state >= STATES_COUNT ||
+        (unsigned int)event >= EVENTS_COUNT) {
+        log_message(ctx, "Invalid player state or event supplied to state transition.", LOG_ERROR);
+        return ERR_INVALID_TRANSITION;
+    }
+
+    State previous_state = player->state;
     State next_state = allowed_transition(player->state, event);
     
     if (next_state == ST_NOT_ALLOWED) {
+        char log_text[160];
+        snprintf(log_text, sizeof(log_text),
+                 "Player %d (%s): event %s is invalid in state %s.",
+                 player->id, player->username[0] ? player->username : "unregistered",
+                 event_str[event], state_str[previous_state]);
+        log_message(ctx, log_text, LOG_WARNING);
         printf("ERROR: Invalid transition from state %d with event %d. Disconnecting client.\n",
                player->state, event);
         char payload[256];
@@ -137,6 +207,14 @@ int process_client_event(ServerContext *ctx, Player *player, Event event) {
     }
     
     player->state = next_state;
+    if (previous_state != next_state) {
+        char log_text[160];
+        snprintf(log_text, sizeof(log_text),
+                 "Player %d (%s) state changed: %s -> %s (%s).",
+                 player->id, player->username[0] ? player->username : "unregistered",
+                 state_str[previous_state], state_str[next_state], event_str[event]);
+        log_message(ctx, log_text, LOG_DEBUG);
+    }
     return ERR_NONE;
 }
 
@@ -145,6 +223,9 @@ void destroy_room(ServerContext *ctx, int room_id) {
     if (ctx == NULL || room_id <= 0 || room_id > ctx->max_rooms) return;
 
     if (ctx->rooms[room_id - 1] != NULL) {
+        char log_text[80];
+        snprintf(log_text, sizeof(log_text), "Destroying room %d.", room_id);
+        log_message(ctx, log_text, LOG_INFO);
         printf("Destroying room ID: %d\n", room_id);
         fflush(stdout);
         
@@ -169,6 +250,10 @@ void destroy_room(ServerContext *ctx, int room_id) {
 // Detach and free a player, removing it from its room and the player table.
 void remove_player_from_context(ServerContext *ctx, Player *player) {
     if (ctx == NULL || player == NULL) return;
+
+    char log_text[96];
+    snprintf(log_text, sizeof(log_text), "Releasing player %d from the server context.", player->id);
+    log_message(ctx, log_text, LOG_DEBUG);
 
     printf("Removing player %s (ID: %d, socket: %d)\n", 
            player->username[0] ? player->username : "Unregistered", 
@@ -243,6 +328,7 @@ void free_context(ServerContext **context) {
 
     free((*context)->rooms); // Release the dynamically allocated tables.
     free((*context)->players);
+    free((*context)->log_filename);
     free(*context);
     *context = NULL;
 

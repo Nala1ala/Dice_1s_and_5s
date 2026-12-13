@@ -13,9 +13,11 @@ import java.util.Scanner;
 /** Command-line entry point and renderer for the dice game client. */
 public class DiceClient implements GameListener {
     private final GameController controller;
+    private Logger logger;
 
     public DiceClient() {
-        this.controller = new GameController(this);
+        this.logger = new Logger();
+        this.controller = new GameController(this, logger);
     }
 
     public static void main(String[] args) {

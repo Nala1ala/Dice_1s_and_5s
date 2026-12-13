@@ -1,17 +1,45 @@
 package cz.diceClient.model;
 
-/** Public information about a player in a room. */
 public record PlayerInfo(
         int id,
         String username,
         int totalScore,
-        boolean connected
+        ConnectionStatus status
 ) {
-    public PlayerInfo withScore(int newScore) {
-        return new PlayerInfo(id, username, newScore, connected);
+    public enum ConnectionStatus {
+        CONNECTED("Connected"),
+        TEMPORARILY_DISCONNECTED("Temporarily disconnected"),
+        PERMANENTLY_DISCONNECTED("Permanently disconnected");
+
+        private final String displayText;
+
+        ConnectionStatus(String displayText) {
+            this.displayText = displayText;
+        }
+
+        public String getDisplayText() {
+            return displayText;
+        }
     }
 
-    public PlayerInfo withConnected(boolean isConnected) {
-        return new PlayerInfo(id, username, totalScore, isConnected);
+    public PlayerInfo(int id, String username, int totalScore, boolean connected) {
+        this(id, username, totalScore,
+                connected ? ConnectionStatus.CONNECTED : ConnectionStatus.PERMANENTLY_DISCONNECTED);
+    }
+
+    public boolean connected() {
+        return status == ConnectionStatus.CONNECTED;
+    }
+
+    public PlayerInfo withScore(int newScore) {
+        return new PlayerInfo(id, username, newScore, status);
+    }
+
+    public PlayerInfo withStatus(ConnectionStatus newStatus) {
+        return new PlayerInfo(id, username, totalScore, newStatus);
+    }
+
+    public PlayerInfo withConnected(boolean connected) {
+        return withStatus(connected ? ConnectionStatus.CONNECTED : ConnectionStatus.PERMANENTLY_DISCONNECTED);
     }
 }

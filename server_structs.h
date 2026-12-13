@@ -94,6 +94,16 @@ typedef enum e_message_type {
   MESSAGE_TYPES_COUNT
 } MessageType;
 
+typedef enum e_log_level {
+  LOG_DEBUG = 0,
+  LOG_INFO,
+  LOG_WARNING,
+  LOG_ERROR,
+  LOG_LEVELS_COUNT
+} LogLevel;
+
+extern const char * const log_level_str[];
+
 extern State transitions[STATES_COUNT][EVENTS_COUNT];
 
 /* Per-client connection, identity, game, and receive-buffer state. */
@@ -133,7 +143,9 @@ typedef struct {
     Player **players;       
     Room **rooms;
     int player_count;
-    int room_count;       
+    int room_count;
+    char *log_filename; /* Path to the log file created at server startup. */
+    LogLevel log_level; /* Current logging level; messages below this level are ignored. */
 } ServerContext;
 
 typedef int (*MessageHandler)(ServerContext *ctx, Player *player, const char *payload);

@@ -1,4 +1,5 @@
 #include "helper_funcs.h"
+#include "logger.h"
 
 #include <sys/socket.h>
 #include <stdio.h>
@@ -70,8 +71,20 @@ int game_start(ServerContext *ctx, Room *room) {
 
         if (i == first_player_idx && play->state == ST_WAITING_IN_ROOM) {
             first_player_id = play->id;
+            char log_text[112];
+            snprintf(log_text, sizeof(log_text),
+                     "Player %d state changed: WAITING_IN_ROOM -> PLAYER_ACTIVE (game started).",
+                     play->id);
+            log_message(ctx, log_text, LOG_DEBUG);
             play->state = ST_PLAYER_ACTIVE;
-        } else if (play->state == ST_WAITING_IN_ROOM) play->state = ST_PLAYER_PASSIVE;
+        } else if (play->state == ST_WAITING_IN_ROOM) {
+            char log_text[114];
+            snprintf(log_text, sizeof(log_text),
+                     "Player %d state changed: WAITING_IN_ROOM -> PLAYER_PASSIVE (game started).",
+                     play->id);
+            log_message(ctx, log_text, LOG_DEBUG);
+            play->state = ST_PLAYER_PASSIVE;
+        }
     }
 
     char pl2[512];
@@ -81,6 +94,10 @@ int game_start(ServerContext *ctx, Room *room) {
 
     room->playing = true;
     room->active_player = first_player_id;
+    char log_text[128];
+    snprintf(log_text, sizeof(log_text), "Game started in room %d; player %d has the first turn.",
+             room->room_id, first_player_id);
+    log_message(ctx, log_text, LOG_INFO);
 
     return ERR_NONE;
 }
@@ -196,6 +213,14 @@ int current_score(int counts[7], bool *hot_dice) {
 
 // Broadcast final scores, reset connected players, and release the room.
 int game_over(ServerContext *ctx, Room *room, int winner) {
+    char log_text[128];
+    if (winner >= 0) {
+        snprintf(log_text, sizeof(log_text), "Game in room %d ended; player %d won.", room->room_id, winner);
+    } else {
+        snprintf(log_text, sizeof(log_text), "Game in room %d ended without a winner.", room->room_id);
+    }
+    log_message(ctx, log_text, LOG_INFO);
+
     char pl[256] = {0};
     char scores[128] = {0};
     int j = 0;
@@ -290,6 +315,11 @@ int change_turn(ServerContext *ctx, Room *room, int current_player) {
     broadcast_to_room(ctx, player->room_id, msg);
     
     if (next_player->state == ST_PLAYER_PASSIVE) {
+        char log_text[96];
+        snprintf(log_text, sizeof(log_text),
+                 "Player %d state changed: PLAYER_PASSIVE -> PLAYER_ACTIVE (turn change).",
+                 next_player->id);
+        log_message(ctx, log_text, LOG_DEBUG);
         next_player->state = ST_PLAYER_ACTIVE;
     }
 
@@ -305,6 +335,10 @@ void handle_short_disconnect(ServerContext *ctx, Player *p) {
     }
 
     if (p->room_id > 0) {
+        char log_text[128];
+        snprintf(log_text, sizeof(log_text), "Player %d temporarily disconnected from room %d.",
+                 p->id, p->room_id);
+        log_message(ctx, log_text, LOG_WARNING);
         p->state = ST_TEMPORARILY_DISCONNECTED;
         p->time_disconnected = time(NULL);
 
@@ -313,6 +347,9 @@ void handle_short_disconnect(ServerContext *ctx, Player *p) {
         char *msg = build_message(MSG_PLAYER_STATUS, pl);
         broadcast_to_room(ctx, p->room_id, msg);
     } else {
+        char log_text[96];
+        snprintf(log_text, sizeof(log_text), "Player %d disconnected from the lobby.", p->id);
+        log_message(ctx, log_text, LOG_WARNING);
         p->state = ST_DISCONNECTED;
     }
 }
@@ -326,6 +363,10 @@ void handle_long_disconnect(ServerContext *ctx, Player *p) {
     }
 
     if (p->room_id > 0) {
+        char log_text[128];
+        snprintf(log_text, sizeof(log_text), "Player %d permanently disconnected from room %d.",
+                 p->id, p->room_id);
+        log_message(ctx, log_text, LOG_INFO);
         p->state = ST_DISCONNECTED;
         p->time_disconnected = time(NULL);
 
@@ -371,6 +412,9 @@ void handle_long_disconnect(ServerContext *ctx, Player *p) {
             }
         }
     } else {
+        char log_text[96];
+        snprintf(log_text, sizeof(log_text), "Player %d permanently disconnected.", p->id);
+        log_message(ctx, log_text, LOG_INFO);
         p->state = ST_DISCONNECTED;
     }
 }
@@ -381,6 +425,11 @@ int handle_error(ServerContext *ctx, Player *player, char *error_msg) {
     size_t len = (strlen(error_msg) < sizeof(local_msg) - 1) ? strlen(error_msg) : sizeof(local_msg) - 1;
     strncpy(local_msg, error_msg, len);
     local_msg[len] = '\0';
+
+    char log_text[128];
+    snprintf(log_text, sizeof(log_text), "Request error for player %d: %.80s",
+             player->id, local_msg);
+    log_message(ctx, log_text, LOG_WARNING);
     
     // Send the error before marking the client as permanently disconnected.
     if (player->socket > 0) {

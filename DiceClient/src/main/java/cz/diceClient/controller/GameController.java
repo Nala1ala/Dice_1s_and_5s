@@ -1,9 +1,7 @@
 package cz.diceClient.controller;
 
-import cz.diceClient.model.GameState;
-import cz.diceClient.model.PlayerInfo;
-import cz.diceClient.model.PlayerState;
-import cz.diceClient.model.RoomInfo;
+import cz.diceClient.Logger;
+import cz.diceClient.model.*;
 import cz.diceClient.network.*;
 import cz.diceClient.protocol.Message;
 import cz.diceClient.protocol.MessageProcessor;
@@ -19,10 +17,13 @@ import java.util.concurrent.TimeUnit;
 public class GameController implements ServerConnection {
     private static final int RECONNECT_INTERVAL_SEC = 3;
     private static final int MAX_RECONNECT_ATTEMPTS = 20; // The server keeps sessions available for about 60 seconds.
+    private static final int MAX_INVALID_MESSAGES = 3;
+    private int invalidMessageCount = 0;
 
     private final NetworkClient network;
     private final GameState gameState;
     private final GameListener uiListener;
+    private Logger logger;
 
     private String serverHost;
     private int serverPort;
@@ -32,10 +33,11 @@ public class GameController implements ServerConnection {
     private volatile boolean manualDisconnect = false;
     private ScheduledExecutorService reconnectExecutor;
 
-    public GameController(GameListener uiListener) {
+    public GameController(GameListener uiListener, Logger logger) {
         this.uiListener = uiListener;
         this.gameState = new GameState();
-        this.network = new NetworkClient(this);
+        this.network = new NetworkClient(this, logger);
+        this.logger = logger;
     }
 
     // =========================================================================
@@ -47,27 +49,33 @@ public class GameController implements ServerConnection {
         this.serverPort = port;
         this.manualDisconnect = false;
         this.gameState.prepareLogin(username);
+        this.invalidMessageCount = 0;
+        logger.writeLogMessage("Starting login for player '" + username + "'", LogLevel.INFO);
 
         try {
             if (!network.isConnected()) {
+                logger.writeLogMessage("Connecting to server " + host + ":" + port, LogLevel.INFO);
                 network.connect(host, port);
             }
             network.send(MessageProcessor.createMessage("CONNECT_REQ", new String[]{username}));
         } catch (IOException e) {
             uiListener.onServerError(-1, "Could not connect to the server: " + e.getMessage());
+            logger.writeLogMessage("Failed to connect to " + host + ":" + port + ": " + e.getMessage(), LogLevel.ERROR);
         }
     }
 
     public synchronized void createRoom(int capacity, int scoreLimit) {
         if (!requireState(PlayerState.LOBBY)) return;
-        this.pendingScoreLimit = scoreLimit;
+        this.pendingScoreLimit = capacity;
         this.pendingCapacity = scoreLimit;
+        logger.writeLogMessage("Requesting room creation (capacity " + capacity + ", score limit " + scoreLimit + ")", LogLevel.INFO);
         network.send(MessageProcessor.createMessage("CREATE_ROOM_REQ", new String[] { String.valueOf(capacity), String.valueOf(scoreLimit) }));
     }
 
     public synchronized void joinRoom(int roomId) {
         if (!requireState(PlayerState.LOBBY)) return;
         this.pendingRoomId = roomId;
+        logger.writeLogMessage("Requesting to join room " + roomId, LogLevel.INFO);
         this.pendingScoreLimit = gameState.getAvailableRooms().stream()
                 .filter(r -> r.roomId() == roomId)
                 .mapToInt(RoomInfo::scoreLimit)
@@ -87,11 +95,13 @@ public class GameController implements ServerConnection {
             return;
         }
         network.send(MessageProcessor.createMessage("LEAVE_ROOM_REQ", new  String[] {}));
+        logger.writeLogMessage("Requesting to leave room " + gameState.getRoomId(), LogLevel.INFO);
     }
 
     public synchronized void toggleDieSelection(int index) {
         if (!requireState(PlayerState.PLAYING_ACTIVE)) return;
         gameState.toggleLockDie(index);
+        logger.writeLogMessage("Die " + (index + 1) + " selection changed", LogLevel.DEBUG);
         uiListener.onStateUpdated(gameState);
     }
 
@@ -99,12 +109,14 @@ public class GameController implements ServerConnection {
         if (!requireState(PlayerState.PLAYING_ACTIVE)) return;
         String mask = gameState.buildDiceMask();
         network.send(MessageProcessor.createMessage("ROLL_DICE_REQ", new String[] { mask }));
+        logger.writeLogMessage("Player " + gameState.getMyPlayerId() + " requested a dice roll", LogLevel.INFO);
     }
 
     public synchronized void bankAndEndTurn() {
         if (!requireState(PlayerState.PLAYING_ACTIVE)) return;
         String mask = gameState.buildDiceMask();
         network.send(MessageProcessor.createMessage("END_TURN_REQ",  new String[] { mask }));
+        logger.writeLogMessage("Player " + gameState.getMyPlayerId() + " requested to bank and end the turn", LogLevel.INFO);
     }
 
     public synchronized void requestRoomList() {
@@ -113,6 +125,7 @@ public class GameController implements ServerConnection {
     }
 
     public synchronized void disconnectCleanly() {
+        logger.writeLogMessage("Disconnecting from server at user request", LogLevel.INFO);
         manualDisconnect = true;
         stopReconnectLoop();
 
@@ -131,6 +144,7 @@ public class GameController implements ServerConnection {
 
     @Override
     public synchronized void onConnected() {
+        logger.writeLogMessage("Connected to server", LogLevel.INFO);
         stopReconnectLoop();
         if (gameState.getState() == PlayerState.RECONNECTING && gameState.getSessionKey() != null) {
             uiListener.onInfoMessage("Connection restored; requesting session recovery...");
@@ -139,6 +153,8 @@ public class GameController implements ServerConnection {
             gameState.setState(PlayerState.CONNECTED);
             uiListener.onStateUpdated(gameState);
         }
+
+        this.invalidMessageCount = 0;
     }
 
     @Override
@@ -151,17 +167,28 @@ public class GameController implements ServerConnection {
             return;
         }
 
-        handleServerMessage(msg);
+        try {
+            handleServerMessage(msg);
+        } catch (NumberFormatException e) {
+            handleProtocolViolation("Invalid number format in message " + msg.type());
+        } catch (IndexOutOfBoundsException e) {
+            handleProtocolViolation("Missing message parameters " + msg.type());
+        } catch (IllegalStateException e) {
+            handleProtocolViolation("Message " + msg.type() + " arrived in an invalid state: " + e.getMessage());
+        }
     }
 
     @Override
     public synchronized void onDisconnected(String reason) {
+        logger.writeLogMessage("Disconnected from server: " + reason, manualDisconnect ? LogLevel.INFO : LogLevel.WARNING);
         PlayerState current = gameState.getState();
+        if (current == PlayerState.DISCONNECTED) return;
 
         // Automatically reconnect if the player was logged in and did not disconnect manually.
         if (!manualDisconnect && current != PlayerState.DISCONNECTED && current != PlayerState.CONNECTED) {
             if (current != PlayerState.RECONNECTING) {
                 gameState.setState(PlayerState.RECONNECTING);
+                logger.writeLogMessage("Connection lost; attempting automatic reconnection: " + reason, LogLevel.WARNING);
                 uiListener.onInfoMessage("Connection lost (" + reason + "). Attempting to reconnect...");
                 uiListener.onStateUpdated(gameState);
                 startReconnectLoop();
@@ -186,6 +213,7 @@ public class GameController implements ServerConnection {
                 String sessionKey = msg.arg(1);
 
                 gameState.initSession(playerId, sessionKey);
+                logger.writeLogMessage("Player '" + gameState.getMyUsername() + "' logged in with ID " + playerId, LogLevel.INFO);
                 uiListener.onInfoMessage("Logged in as " + gameState.getMyUsername() + " (ID " + playerId + ")");
                 enterLobby();
             }
@@ -193,10 +221,12 @@ public class GameController implements ServerConnection {
             case "CREATE_ROOM_OK" -> {
                 // Expected format: CREATE_ROOM_OK|<room_id>
                 int roomId = Integer.parseInt(msg.arg(0));
+                logger.writeLogMessage("Room " + roomId + " created successfully", LogLevel.INFO);
                 enterRoom(roomId, pendingScoreLimit, pendingCapacity);
             }
 
             case "LEAVE_ROOM_OK" -> {
+                logger.writeLogMessage("Player left the room", LogLevel.INFO);
                 gameState.resetRoomAndTurn();
                 enterLobby();
             }
@@ -222,6 +252,7 @@ public class GameController implements ServerConnection {
                 gameState.setState(activeId == gameState.getMyPlayerId()
                         ? PlayerState.PLAYING_ACTIVE
                         : PlayerState.PLAYING_PASSIVE);
+                logger.writeLogMessage("Game started in room " + gameState.getRoomId() + "; active player ID is " + activeId, LogLevel.INFO);
                 uiListener.onStateUpdated(gameState);
             }
 
@@ -235,6 +266,7 @@ public class GameController implements ServerConnection {
 
                 boolean isMyTurn = (nextActiveId == gameState.getMyPlayerId());
                 gameState.setState(isMyTurn ? PlayerState.PLAYING_ACTIVE : PlayerState.PLAYING_PASSIVE);
+                logger.writeLogMessage("Turn changed; active player ID is " + nextActiveId, LogLevel.INFO);
                 uiListener.onStateUpdated(gameState);
             }
 
@@ -249,6 +281,7 @@ public class GameController implements ServerConnection {
                 gameState.setDice(rolled);
                 gameState.setCurrentTurnScore(turnScore);
                 gameState.setLastRollBusted(busted);
+                logger.writeLogMessage("Player " + rollerId + " rolled dice; turn score is " + turnScore + (busted ? " (bust)" : ""), LogLevel.INFO);
 
                 // Synchronize locked dice after another player's roll or a hot-dice roll.
                 if (busted) {
@@ -261,10 +294,15 @@ public class GameController implements ServerConnection {
                 // Format: PLAYER_STATUS|<player_id>|<SHORT_DISCONNECT/LONG_DISCONNECT/RECONNECTED>
                 int id = Integer.parseInt(msg.arg(0));
                 String status = msg.arg(1);
+                logger.writeLogMessage("Player " + id + " status changed to " + status, LogLevel.INFO);
                 PlayerInfo existing = gameState.getRoomPlayersMap().get(id);
                 if (existing != null) {
-                    boolean isOnline = !"SHORT_DISCONNECT".equals(status) && !"LONG_DISCONNECT".equals(status);
-                    gameState.getRoomPlayersMap().put(id, existing.withConnected(isOnline));
+                    PlayerInfo.ConnectionStatus connStatus = switch (status) {
+                        case "SHORT_DISCONNECT" -> PlayerInfo.ConnectionStatus.TEMPORARILY_DISCONNECTED;
+                        case "LONG_DISCONNECT" -> PlayerInfo.ConnectionStatus.PERMANENTLY_DISCONNECTED;
+                        default -> PlayerInfo.ConnectionStatus.CONNECTED;
+                    };
+                    gameState.getRoomPlayersMap().put(id, existing.withStatus(connStatus));
                 }
                 uiListener.onInfoMessage("Player ID " + id + ": " + status);
                 uiListener.onStateUpdated(gameState);
@@ -273,7 +311,12 @@ public class GameController implements ServerConnection {
             case "GAME_OVER" -> {
                 // Format: GAME_OVER|<winner_id>|<scores...>
                 int winnerId = Integer.parseInt(msg.arg(0));
-                uiListener.onInfoMessage("Game over! Winner: player ID " + winnerId);
+                if (msg.args().length > 1 && !msg.arg(1).isBlank()) {
+                    parsePlayerScores(msg.arg(1));
+                }
+                List<PlayerInfo> finalStandings = new ArrayList<>(gameState.getRoomPlayers());
+                logger.writeLogMessage("Game over; winner is player " + winnerId, LogLevel.INFO);
+                uiListener.onGameOver(winnerId, finalStandings);
                 gameState.resetRoomAndTurn();
                 enterLobby();
             }
@@ -290,27 +333,30 @@ public class GameController implements ServerConnection {
             case "RECONNECT_OK" -> {
                 // ReconnectOkPayload: roomId | gameStateRecovery
                 stopReconnectLoop();
-                int roomId = Integer.parseInt(msg.arg(0));
+                logger.writeLogMessage("Server session recovery completed", LogLevel.INFO);
 
-                if (roomId <= 0 || msg.args().length < 2) {
+                if (gameState.getRoomId() <= 0 || msg.args().length < 3) {
                     // The player was in the lobby when the connection was lost.
                     gameState.resetRoomAndTurn();
                     enterLobby();
                 } else {
-                    gameState.setRoomId(roomId);
                     applyGameStateRecovery(msg);
+                    uiListener.onStateUpdated(gameState);
                 }
                 uiListener.onInfoMessage("Reconnected successfully.");
-                uiListener.onStateUpdated(gameState);
             }
 
             case "ERROR" -> {
                 int code = Integer.parseInt(msg.arg(0));
                 String text = msg.arg(1);
+                logger.writeLogMessage("Server error " + code + ": " + text, LogLevel.ERROR);
                 uiListener.onServerError(code, text);
             }
 
-            default -> uiListener.onInfoMessage("Unknown message from server: " + msg.type());
+            default -> {
+                handleProtocolViolation("Unknown message from server: " + msg.type());
+
+            }
         }
     }
 
@@ -328,6 +374,7 @@ public class GameController implements ServerConnection {
         gameState.getRoomPlayersMap().put(myId, new PlayerInfo(myId, gameState.getMyUsername(), 0, true));
 
         gameState.setState(PlayerState.WAITING_IN_ROOM);
+        logger.writeLogMessage("Entered room " + roomId + " (capacity " + capacity + ", score limit " + scoreLimit + ")", LogLevel.INFO);
         uiListener.onInfoMessage("Joined room #" + roomId);
         uiListener.onStateUpdated(gameState);
     }
@@ -356,6 +403,7 @@ public class GameController implements ServerConnection {
                 stopReconnectLoop();
                 synchronized (this) {
                     gameState.resetAll();
+                    logger.writeLogMessage("Automatic reconnection timed out; session was reset", LogLevel.ERROR);
                     uiListener.onServerError(-1, "Could not restore the connection before the timeout.");
                     uiListener.onStateUpdated(gameState);
                 }
@@ -378,6 +426,7 @@ public class GameController implements ServerConnection {
 
     private boolean requireState(PlayerState expected) {
         if (gameState.getState() != expected) {
+            logger.writeLogMessage("Action rejected in player state " + gameState.getState() + "; expected " + expected, LogLevel.WARNING);
             uiListener.onServerError(-1, "This action is not allowed in state " + gameState.getState());
             return false;
         }
@@ -388,26 +437,14 @@ public class GameController implements ServerConnection {
         String[] parts = csv.split(",");
         int[] result = new int[6];
         for (int i = 0; i < Math.min(6, parts.length); i++) {
-            result[i] = Integer.parseInt(parts[i].trim());
+            int dieValue = Integer.parseInt(parts[i].trim());
+            if (dieValue < 1 || dieValue > 6) {
+                throw new IllegalStateException("Die value out of bounds 1-6: " + dieValue);
+            }
+
+            result[i] = dieValue;
         }
         return result;
-    }
-
-    private void parseScores(String csv) {
-        if (csv == null || csv.isBlank()) return;
-        for (String entry : csv.split(",")) {
-            String[] pair = entry.split(":");
-            if (pair.length == 2) {
-                int id = Integer.parseInt(pair[0].trim());
-                int score = Integer.parseInt(pair[1].trim());
-                PlayerInfo p = gameState.getRoomPlayersMap().get(id);
-                if (p != null) {
-                    gameState.getRoomPlayersMap().put(id, p.withScore(score));
-                } else {
-                    gameState.getRoomPlayersMap().put(id, new PlayerInfo(id, "Player " + id, score, true));
-                }
-            }
-        }
     }
 
     private List<RoomInfo> parseRoomList(String csv) {
@@ -472,10 +509,10 @@ public class GameController implements ServerConnection {
 
     private void applyGameStateRecovery(Message msg) {
         // Example format: scoreLimit|activePlayerId|id:score,...|roundScore|die1_val,die2_val,...|die1_state,die2_state,...
-        // 0: roomId, 1: scoreLimit, 2: activePlayerId, 3: id:score,...,
+        // 0: scoreLimit, 2: activePlayerId, 3: id:score,...,
         // 4: roundScore, 5: die1_val,..., 6: die1_state,...
-        int scoreLimit = Integer.parseInt(msg.arg(1));
-        int activeId = Integer.parseInt(msg.arg(2));
+        int scoreLimit = Integer.parseInt(msg.arg(0));
+        int activeId = Integer.parseInt(msg.arg(1));
 
         gameState.setScoreLimit(scoreLimit);
         gameState.resetTurn();
@@ -490,28 +527,47 @@ public class GameController implements ServerConnection {
 
         // Update existing player scores while preserving usernames. Add a placeholder
         // username for any player who is missing from the map.
+        if (msg.args().length > 3 && !msg.arg(2).isBlank()) {
+            parsePlayerScores(msg.arg(2));
+        }
+
         if (msg.args().length > 3 && !msg.arg(3).isBlank()) {
-            parsePlayerScores(msg.arg(3));
+            gameState.setCurrentTurnScore(Integer.parseInt(msg.arg(3)));
         }
 
         if (msg.args().length > 4 && !msg.arg(4).isBlank()) {
-            gameState.setCurrentTurnScore(Integer.parseInt(msg.arg(4)));
+            gameState.setDice(parseDiceArray(msg.arg(4)));
         }
 
         if (msg.args().length > 5 && !msg.arg(5).isBlank()) {
-            gameState.setDice(parseDiceArray(msg.arg(5)));
+            parseDiceStates(msg.arg(5));
         }
 
-        if (msg.args().length > 6 && !msg.arg(6).isBlank()) {
-            parseDiceStates(msg.arg(6));
-        }
-
-        if (activeId <= 0) {
+        if (activeId < 0) {
             gameState.setState(PlayerState.WAITING_IN_ROOM);
         } else if (activeId == myId) {
             gameState.setState(PlayerState.PLAYING_ACTIVE);
         } else {
             gameState.setState(PlayerState.PLAYING_PASSIVE);
         }
+    }
+
+    private synchronized void handleProtocolViolation(String reason) {
+        invalidMessageCount++;
+        logger.writeLogMessage("Invalid server message (" + invalidMessageCount + "/" + MAX_INVALID_MESSAGES + "): " + reason, LogLevel.ERROR);
+        if (invalidMessageCount < MAX_INVALID_MESSAGES) {
+            uiListener.onServerError(-1, "Invalid message (" + invalidMessageCount + "/" + MAX_INVALID_MESSAGES + "): " + reason);
+            return;
+        }
+
+        invalidMessageCount = 0;
+        manualDisconnect = true;
+        stopReconnectLoop();
+
+        network.disconnect("Invalid data from server: " + reason);
+        gameState.resetAll();
+
+        uiListener.onServerError(-1, "Closed connection – " + reason);
+        uiListener.onStateUpdated(gameState);
     }
 }
