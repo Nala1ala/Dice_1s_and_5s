@@ -3,24 +3,28 @@ package cz.diceClient.ui;
 import javax.swing.*;
 import java.awt.*;
 
-/** Custom button rendering a six-sided die with pips, unrolled state, and lock highlight. */
+/** Custom button rendering a six-sided die with pips, unrolled state, lock highlight, and bust state. */
 public class DiceButton extends JButton {
-    private int value = 0; // 0 = not rolled yet, 1..6 = rolled face value
+    private int value = 0;
     private boolean locked = false;
+    private boolean busted = false;
 
     public DiceButton(int index) {
         setPreferredSize(new Dimension(92, 108));
         setFocusPainted(false);
         setContentAreaFilled(false);
         setBorderPainted(false);
-        setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         setToolTipText("Die #" + (index + 1));
     }
 
-    public void updateDie(int value, boolean locked, boolean interactive) {
+    public void updateDie(int value, boolean locked, boolean interactive, boolean busted) {
         this.value = value;
         this.locked = locked;
-        setEnabled(interactive && value > 0);
+        this.busted = busted;
+        setEnabled(interactive && value > 0 && !busted);
+        setCursor(isEnabled()
+                ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                : Cursor.getDefaultCursor());
         repaint();
     }
 
@@ -33,8 +37,9 @@ public class DiceButton extends JButton {
         int x = (getWidth() - size) / 2;
         int y = 6;
 
-        // Background color based on rolled and locked state
-        if (value <= 0) {
+        if (busted && value > 0) {
+            g2.setColor(new Color(254, 226, 226));
+        } else if (value <= 0) {
             g2.setColor(new Color(235, 238, 242));
         } else if (locked) {
             g2.setColor(new Color(255, 243, 205));
@@ -43,13 +48,17 @@ public class DiceButton extends JButton {
         }
         g2.fillRoundRect(x, y, size, size, 16, 16);
 
-        // Border highlight when locked
-        g2.setStroke(new BasicStroke(locked ? 3.0f : 1.5f));
-        g2.setColor(locked ? new Color(217, 119, 6) : new Color(160, 170, 180));
+        g2.setStroke(new BasicStroke((locked || busted) ? 3.0f : 1.5f));
+        if (busted && value > 0) {
+            g2.setColor(new Color(220, 38, 38));
+        } else if (locked) {
+            g2.setColor(new Color(217, 119, 6));
+        } else {
+            g2.setColor(new Color(160, 170, 180));
+        }
         g2.drawRoundRect(x, y, size, size, 16, 16);
 
         if (value <= 0) {
-            // Unrolled die indicator
             g2.setColor(new Color(120, 130, 140));
             g2.setFont(new Font("SansSerif", Font.BOLD, 28));
             FontMetrics fm = g2.getFontMetrics();
@@ -59,16 +68,18 @@ public class DiceButton extends JButton {
             drawPips(g2, x, y, size, value);
         }
 
-        // Status label below the die
         g2.setFont(new Font("SansSerif", Font.BOLD, 11));
-        if (locked) {
+        if (busted && value > 0) {
+            g2.setColor(new Color(185, 28, 28));
+            drawCenteredText(g2, "BUST", getWidth() / 2, y + size + 15);
+        } else if (locked) {
             g2.setColor(new Color(180, 83, 9));
             drawCenteredText(g2, "LOCKED", getWidth() / 2, y + size + 15);
         } else if (value <= 0) {
             g2.setColor(new Color(120, 130, 140));
             drawCenteredText(g2, "NOT ROLLED", getWidth() / 2, y + size + 15);
         } else if (isEnabled()) {
-            g2.setColor(new Color(75, 85, 99));
+            g2.setColor(new Color(37, 99, 235));
             drawCenteredText(g2, "CLICK TO LOCK", getWidth() / 2, y + size + 15);
         }
 
@@ -76,7 +87,14 @@ public class DiceButton extends JButton {
     }
 
     private void drawPips(Graphics2D g2, int x, int y, int size, int val) {
-        g2.setColor(locked ? new Color(180, 83, 9) : new Color(30, 41, 59));
+        if (busted) {
+            g2.setColor(new Color(185, 28, 28));
+        } else if (locked) {
+            g2.setColor(new Color(180, 83, 9));
+        } else {
+            g2.setColor(new Color(30, 41, 59));
+        }
+
         int pipDiameter = size / 5;
         int offset = pipDiameter / 2;
 

@@ -286,6 +286,9 @@ public class GameController implements ServerConnection {
                 // Synchronize locked dice after another player's roll or a hot-dice roll.
                 if (busted) {
                     for (int i = 0; i < 6; i++) gameState.setLockedDie(i, false);
+                    PlayerInfo roller = gameState.getRoomPlayersMap().get(rollerId);
+                    String rollerName = (roller != null) ? roller.username() : ("Player #" + rollerId);
+                    uiListener.onRollBusted(rollerId, rollerName, rolled.clone());
                 }
                 uiListener.onStateUpdated(gameState);
             }

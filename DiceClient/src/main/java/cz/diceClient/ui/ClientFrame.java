@@ -9,7 +9,10 @@ import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.JTableHeader;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.Comparator;
@@ -36,7 +39,7 @@ public class ClientFrame extends JFrame implements GameListener {
     private final JTextField hostField = new JTextField("127.0.0.1", 14);
     private final JTextField portField = new JTextField("10000", 6);
     private final JTextField usernameField = new JTextField(16);
-    private final JButton connectButton = new JButton("Connect & Login");
+    private final ActionButton connectButton = new ActionButton("Connect & Login", ButtonVariant.PRIMARY);
 
     // Lobby screen components
     private final JPanel roomsListPanel = new JPanel();
@@ -49,11 +52,17 @@ public class ClientFrame extends JFrame implements GameListener {
     // Game screen components
     private final JLabel gameRoomInfoLabel = new JLabel("Room #");
     private final JLabel turnStatusLabel = new JLabel("Turn status");
-    private final JLabel turnScoreLabel = new JLabel("Current turn score: 0");
+    private final JLabel bustAlertLabel = new JLabel(" ", SwingConstants.CENTER);
+    private final JLabel turnScoreLabel = new JLabel("Current turn score: 0", SwingConstants.CENTER);
     private final DefaultTableModel scoreboardModel;
     private final DiceButton[] diceButtons = new DiceButton[6];
-    private final JButton rollButton = new JButton("Roll Dice");
-    private final JButton endTurnButton = new JButton("Bank & End Turn");
+    private final ActionButton rollButton = new ActionButton("Roll Dice", ButtonVariant.PRIMARY);
+    private final ActionButton endTurnButton = new ActionButton("Bank & End Turn", ButtonVariant.SUCCESS);
+
+    // Tracks the last busted roll so players see it even after CHANGE_TURN resets the board
+    private String lastBustMessage = null;
+    private int[] lastBustedDice = null;
+    private int currentActivePlayerId = -1;
 
     private volatile boolean exitingApplication = false;
 
@@ -63,7 +72,7 @@ public class ClientFrame extends JFrame implements GameListener {
         this.controller = new GameController(this, logger);
 
         this.scoreboardModel = new DefaultTableModel(
-                new String[]{"Player", "Total Score", "Connection Status"}, 0) {
+                new String[]{"Player", "Total Score", "Turn", "Connection Status"}, 0) {
             @Override
             public boolean isCellEditable(int row, int column) {
                 return false;
@@ -75,8 +84,8 @@ public class ClientFrame extends JFrame implements GameListener {
 
     private void initializeFrame() {
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
-        setSize(860, 620);
-        setMinimumSize(new Dimension(760, 540));
+        setSize(880, 650);
+        setMinimumSize(new Dimension(780, 560));
         setLocationRelativeTo(null);
         setLayout(new BorderLayout());
 
@@ -176,7 +185,6 @@ public class ClientFrame extends JFrame implements GameListener {
         gbc.gridx = 0;
         gbc.gridwidth = 2;
         gbc.insets = new Insets(14, 6, 4, 6);
-        connectButton.setFont(new Font("SansSerif", Font.BOLD, 14));
         card.add(connectButton, gbc);
 
         connectButton.addActionListener(e -> submitLogin());
@@ -229,9 +237,8 @@ public class ClientFrame extends JFrame implements GameListener {
         title.setFont(new Font("SansSerif", Font.BOLD, 18));
 
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
-        JButton refreshBtn = new JButton("Refresh");
-        JButton createRoomBtn = new JButton("Create Room");
-        createRoomBtn.setFont(new Font("SansSerif", Font.BOLD, 13));
+        ActionButton refreshBtn = new ActionButton("Refresh", ButtonVariant.SECONDARY);
+        ActionButton createRoomBtn = new ActionButton("Create Room", ButtonVariant.PRIMARY);
 
         refreshBtn.addActionListener(e -> controller.requestRoomList());
         createRoomBtn.addActionListener(e -> openCreateRoomDialog());
@@ -305,7 +312,7 @@ public class ClientFrame extends JFrame implements GameListener {
                 JLabel infoLabel = new JLabel(details);
                 infoLabel.setFont(new Font("SansSerif", Font.PLAIN, 14));
 
-                JButton joinBtn = new JButton("Join");
+                ActionButton joinBtn = new ActionButton("Join Room", ButtonVariant.SUCCESS);
                 boolean joinable = !room.playing() && room.playerCount() < room.capacity();
                 joinBtn.setEnabled(joinable);
                 joinBtn.addActionListener(e -> controller.joinRoom(room.roomId()));
@@ -343,7 +350,7 @@ public class ClientFrame extends JFrame implements GameListener {
         JScrollPane scrollPane = new JScrollPane(playersList);
         scrollPane.setBorder(BorderFactory.createTitledBorder("Players currently in room"));
 
-        JButton leaveBtn = new JButton("Leave Room");
+        ActionButton leaveBtn = new ActionButton("Leave Room", ButtonVariant.DANGER);
         leaveBtn.addActionListener(e -> controller.leaveRoom());
         JPanel bottom = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         bottom.add(leaveBtn);
@@ -369,41 +376,72 @@ public class ClientFrame extends JFrame implements GameListener {
         matchHeader.add(gameRoomInfoLabel, BorderLayout.WEST);
         matchHeader.add(turnStatusLabel, BorderLayout.EAST);
 
-        // Players scoreboard table
+        // Players scoreboard table (centered alignment + active player row highlight)
         JTable scoreboardTable = new JTable(scoreboardModel);
-        scoreboardTable.setRowHeight(28);
-        scoreboardTable.setFont(new Font("SansSerif", Font.PLAIN, 14));
-        scoreboardTable.getTableHeader().setFont(new Font("SansSerif", Font.BOLD, 13));
+        styleTable(scoreboardTable);
         scoreboardTable.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
             @Override
             public Component getTableCellRendererComponent(JTable table, Object value,
                                                            boolean isSelected, boolean hasFocus, int row, int col) {
-                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, col);
-                String statusText = String.valueOf(table.getValueAt(row, 2));
-                if (statusText.contains("Temporarily")) {
-                    c.setForeground(new Color(180, 83, 9));
-                } else if (statusText.contains("Permanently")) {
-                    c.setForeground(new Color(185, 28, 28));
+                JLabel cell = (JLabel) super.getTableCellRendererComponent(
+                        table, value, isSelected, hasFocus, row, col);
+                cell.setHorizontalAlignment(SwingConstants.CENTER);
+
+                String turnText = String.valueOf(table.getValueAt(row, 2));
+                boolean isActiveRow = "ACTIVE TURN".equals(turnText);
+
+                if (isActiveRow) {
+                    cell.setBackground(new Color(254, 243, 199)); // Warm amber highlight for active player
+                    cell.setFont(cell.getFont().deriveFont(Font.BOLD));
                 } else {
-                    c.setForeground(new Color(22, 101, 52));
+                    cell.setBackground(row % 2 == 0 ? Color.WHITE : new Color(248, 250, 252));
+                    cell.setFont(cell.getFont().deriveFont(Font.PLAIN));
                 }
-                return c;
+
+                if (col == 3) {
+                    String statusText = String.valueOf(value);
+                    if (statusText.contains("Temporarily")) {
+                        cell.setForeground(new Color(180, 83, 9));
+                    } else if (statusText.contains("Permanently")) {
+                        cell.setForeground(new Color(185, 28, 28));
+                    } else {
+                        cell.setForeground(new Color(22, 101, 52));
+                    }
+                } else if (isActiveRow) {
+                    cell.setForeground(new Color(120, 53, 15));
+                } else {
+                    cell.setForeground(new Color(30, 41, 59));
+                }
+                return cell;
             }
         });
 
         JScrollPane tableScroll = new JScrollPane(scoreboardTable);
-        tableScroll.setPreferredSize(new Dimension(0, 165));
+        tableScroll.setPreferredSize(new Dimension(0, 175));
         tableScroll.setBorder(BorderFactory.createTitledBorder("Scoreboard & Player Status"));
 
         // Center dice arena
-        JPanel diceSection = new JPanel(new BorderLayout(8, 10));
+        JPanel diceSection = new JPanel(new BorderLayout(8, 8));
         diceSection.setBorder(BorderFactory.createTitledBorder("Dice Board"));
 
-        turnScoreLabel.setFont(new Font("SansSerif", Font.BOLD, 16));
-        turnScoreLabel.setHorizontalAlignment(SwingConstants.CENTER);
-        diceSection.add(turnScoreLabel, BorderLayout.NORTH);
+        JPanel diceHeaderPanel = new JPanel();
+        diceHeaderPanel.setLayout(new BoxLayout(diceHeaderPanel, BoxLayout.Y_AXIS));
 
-        JPanel diceRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 12));
+        bustAlertLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+        bustAlertLabel.setFont(new Font("SansSerif", Font.BOLD, 14));
+        bustAlertLabel.setOpaque(true);
+        bustAlertLabel.setBorder(new EmptyBorder(6, 14, 6, 14));
+        bustAlertLabel.setVisible(false);
+
+        turnScoreLabel.setAlignmentX(Component.CENTER_ALIGNMENT);
+        turnScoreLabel.setFont(new Font("SansSerif", Font.BOLD, 16));
+
+        diceHeaderPanel.add(bustAlertLabel);
+        diceHeaderPanel.add(Box.createVerticalStrut(4));
+        diceHeaderPanel.add(turnScoreLabel);
+        diceSection.add(diceHeaderPanel, BorderLayout.NORTH);
+
+        JPanel diceRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 10));
         for (int i = 0; i < 6; i++) {
             final int dieIndex = i;
             diceButtons[i] = new DiceButton(i);
@@ -414,9 +452,6 @@ public class ClientFrame extends JFrame implements GameListener {
 
         // Bottom action buttons
         JPanel actionBar = new JPanel(new FlowLayout(FlowLayout.CENTER, 16, 6));
-        rollButton.setFont(new Font("SansSerif", Font.BOLD, 14));
-        endTurnButton.setFont(new Font("SansSerif", Font.BOLD, 14));
-
         rollButton.addActionListener(e -> controller.rollDice());
         endTurnButton.addActionListener(e -> controller.bankAndEndTurn());
 
@@ -428,6 +463,32 @@ public class ClientFrame extends JFrame implements GameListener {
         panel.add(tableScroll, BorderLayout.CENTER);
         panel.add(diceSection, BorderLayout.SOUTH);
         return panel;
+    }
+
+    private void styleTable(JTable table) {
+        table.setRowHeight(34);
+        table.setFont(new Font("SansSerif", Font.PLAIN, 14));
+        table.setShowVerticalLines(false);
+        table.setGridColor(new Color(226, 232, 240));
+        table.setRowSelectionAllowed(false);
+        table.setFocusable(false);
+
+        JTableHeader header = table.getTableHeader();
+        header.setReorderingAllowed(false);
+        header.setPreferredSize(new Dimension(0, 34));
+        header.setDefaultRenderer(new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(JTable t, Object value,
+                                                           boolean isSelected, boolean hasFocus, int row, int col) {
+                JLabel lbl = (JLabel) super.getTableCellRendererComponent(t, value, isSelected, hasFocus, row, col);
+                lbl.setHorizontalAlignment(SwingConstants.CENTER);
+                lbl.setBackground(new Color(51, 65, 85));
+                lbl.setForeground(Color.WHITE);
+                lbl.setFont(new Font("SansSerif", Font.BOLD, 13));
+                lbl.setBorder(BorderFactory.createMatteBorder(0, 0, 1, 1, new Color(71, 85, 105)));
+                return lbl;
+            }
+        });
     }
 
     // =========================================================================
@@ -453,14 +514,17 @@ public class ClientFrame extends JFrame implements GameListener {
             PlayerState current = state.getState();
             switch (current) {
                 case DISCONNECTED, CONNECTED -> {
+                    clearBustState();
                     connectButton.setEnabled(true);
                     cardLayout.show(mainCards, CARD_LOGIN);
                 }
                 case LOBBY -> {
+                    clearBustState();
                     refreshRoomsList(state.getAvailableRooms());
                     cardLayout.show(mainCards, CARD_LOBBY);
                 }
                 case WAITING_IN_ROOM -> {
+                    clearBustState();
                     updateWaitingRoomView(state);
                     cardLayout.show(mainCards, CARD_WAITING);
                 }
@@ -492,13 +556,30 @@ public class ClientFrame extends JFrame implements GameListener {
     }
 
     @Override
+    public void onRollBusted(int playerId, String playerName, int[] dice) {
+        SwingUtilities.invokeLater(() -> {
+            this.lastBustedDice = dice;
+            this.lastBustMessage = "BUST! " + playerName + " rolled no scoring dice (0 pts).";
+        });
+    }
+
+    @Override
     public void onGameOver(int winnerId, List<PlayerInfo> finalStandings) {
-        SwingUtilities.invokeLater(() -> showGameOverDialog(winnerId, finalStandings));
+        SwingUtilities.invokeLater(() -> {
+            clearBustState();
+            showGameOverDialog(winnerId, finalStandings);
+        });
     }
 
     // =========================================================================
     // View Synchronization Helpers
     // =========================================================================
+
+    private void clearBustState() {
+        lastBustMessage = null;
+        lastBustedDice = null;
+        bustAlertLabel.setVisible(false);
+    }
 
     private void updateWaitingRoomView(GameState state) {
         waitingRoomTitleLabel.setText(String.format("Waiting Room #%d (Target Score: %d)",
@@ -521,6 +602,8 @@ public class ClientFrame extends JFrame implements GameListener {
 
     private void updateGameView(GameState state) {
         boolean isMyTurn = state.getState() == PlayerState.PLAYING_ACTIVE;
+        this.currentActivePlayerId = state.getActivePlayerId();
+
         gameRoomInfoLabel.setText(String.format("Room #%d  |  Target Score: %d",
                 state.getRoomId(), state.getScoreLimit()));
 
@@ -528,8 +611,8 @@ public class ClientFrame extends JFrame implements GameListener {
             turnStatusLabel.setText("YOUR TURN");
             turnStatusLabel.setForeground(new Color(22, 101, 52));
         } else {
-            PlayerInfo activePlayer = state.getRoomPlayersMap().get(state.getActivePlayerId());
-            String activeName = activePlayer != null ? activePlayer.username() : ("Player #" + state.getActivePlayerId());
+            PlayerInfo activePlayer = state.getRoomPlayersMap().get(currentActivePlayerId);
+            String activeName = activePlayer != null ? activePlayer.username() : ("Player #" + currentActivePlayerId);
             turnStatusLabel.setText("Opponent's turn: " + activeName);
             turnStatusLabel.setForeground(new Color(100, 116, 139));
         }
@@ -537,18 +620,18 @@ public class ClientFrame extends JFrame implements GameListener {
         // Update scoreboard table
         scoreboardModel.setRowCount(0);
         for (PlayerInfo p : state.getRoomPlayers()) {
-            String nameLabel = p.username() + (p.id() == state.getMyPlayerId() ? " (You)" : "");
-            if (p.id() == state.getActivePlayerId()) {
-                nameLabel = "> " + nameLabel;
-            }
+            boolean isActive = (p.id() == currentActivePlayerId);
+            String nameLabel = (isActive ? "▶ " : "") + p.username()
+                    + (p.id() == state.getMyPlayerId() ? " (You)" : "");
             scoreboardModel.addRow(new Object[]{
                     nameLabel,
                     p.totalScore(),
+                    isActive ? "ACTIVE TURN" : "Waiting",
                     p.status().getDisplayText()
             });
         }
 
-        // Update dice board
+        // Check whether the current active player has already rolled in this turn
         int[] dice = state.getDice();
         boolean[] locked = state.getLockedDice();
         boolean hasRolledThisTurn = false;
@@ -559,12 +642,34 @@ public class ClientFrame extends JFrame implements GameListener {
             }
         }
 
-        for (int i = 0; i < 6; i++) {
-            diceButtons[i].updateDie(dice[i], locked[i], isMyTurn && hasRolledThisTurn);
+        // Clear previous bust notice once the next player makes a new roll
+        if (hasRolledThisTurn && !state.isLastRollBusted()) {
+            clearBustState();
         }
 
-        String bustSuffix = state.isLastRollBusted() ? "  —  BUST!" : "";
-        turnScoreLabel.setText("Current turn score: " + state.getCurrentTurnScore() + bustSuffix);
+        boolean showingPreviousBust = !hasRolledThisTurn && lastBustedDice != null;
+        int[] displayedDice = showingPreviousBust ? lastBustedDice : dice;
+        boolean showBustedStyle = state.isLastRollBusted() || showingPreviousBust;
+
+        if (lastBustMessage != null && showBustedStyle) {
+            bustAlertLabel.setText(lastBustMessage);
+            bustAlertLabel.setBackground(new Color(254, 226, 226));
+            bustAlertLabel.setForeground(new Color(185, 28, 28));
+            bustAlertLabel.setVisible(true);
+        } else {
+            bustAlertLabel.setVisible(false);
+        }
+
+        for (int i = 0; i < 6; i++) {
+            diceButtons[i].updateDie(
+                    displayedDice[i],
+                    !showingPreviousBust && locked[i],
+                    isMyTurn && hasRolledThisTurn && !showBustedStyle,
+                    showBustedStyle
+            );
+        }
+
+        turnScoreLabel.setText("Current turn score: " + state.getCurrentTurnScore());
 
         rollButton.setEnabled(isMyTurn);
         endTurnButton.setEnabled(isMyTurn && hasRolledThisTurn && state.getCurrentTurnScore() > 0);
@@ -588,36 +693,39 @@ public class ClientFrame extends JFrame implements GameListener {
             if (isWinner) {
                 winnerName = p.username();
             }
-            String name = p.username() + (p.id() == statePlayerIdSafe(p) ? "" : "");
             finalModel.addRow(new Object[]{
                     rank++,
-                    name,
+                    p.username(),
                     p.totalScore(),
                     isWinner ? "WINNER" : "-"
             });
         }
 
         JTable resultsTable = new JTable(finalModel);
-        resultsTable.setRowHeight(28);
-        resultsTable.setFont(new Font("SansSerif", Font.PLAIN, 14));
+        styleTable(resultsTable);
         resultsTable.setDefaultRenderer(Object.class, new DefaultTableCellRenderer() {
             @Override
             public Component getTableCellRendererComponent(JTable table, Object value,
                                                            boolean isSelected, boolean hasFocus, int row, int col) {
-                Component c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, col);
+                JLabel cell = (JLabel) super.getTableCellRendererComponent(
+                        table, value, isSelected, hasFocus, row, col);
+                cell.setHorizontalAlignment(SwingConstants.CENTER);
+
                 boolean isWinnerRow = "WINNER".equals(table.getValueAt(row, 3));
                 if (isWinnerRow) {
-                    c.setBackground(new Color(220, 252, 231));
-                    c.setFont(c.getFont().deriveFont(Font.BOLD));
+                    cell.setBackground(new Color(220, 252, 231));
+                    cell.setForeground(new Color(22, 101, 52));
+                    cell.setFont(cell.getFont().deriveFont(Font.BOLD));
                 } else {
-                    c.setBackground(Color.WHITE);
+                    cell.setBackground(Color.WHITE);
+                    cell.setForeground(new Color(30, 41, 59));
                 }
-                return c;
+                return cell;
             }
         });
 
         JPanel content = new JPanel(new BorderLayout(10, 12));
-        content.setPreferredSize(new Dimension(460, 240));
+        content.setPreferredSize(new Dimension(480, 250));
 
         JLabel banner = new JLabel("Game Over! Winner: " + winnerName, SwingConstants.CENTER);
         banner.setFont(new Font("SansSerif", Font.BOLD, 17));
@@ -638,16 +746,11 @@ public class ClientFrame extends JFrame implements GameListener {
         );
     }
 
-    private int statePlayerIdSafe(PlayerInfo p) {
-        return p.id();
-    }
-
     private void handleWindowClose() {
         logger.writeLogMessage("Application window closing; initiating clean disconnect", LogLevel.INFO);
         exitingApplication = true;
         controller.disconnectCleanly();
 
-        // Fallback timer ensuring the JVM exits even if the server does not reply with DISCONNECT_OK
         Timer exitTimer = new Timer(1000, e -> {
             dispose();
             System.exit(0);
@@ -664,5 +767,86 @@ public class ClientFrame extends JFrame implements GameListener {
     private void showErrorBanner(String text) {
         statusBannerLabel.setForeground(new Color(185, 28, 28));
         statusBannerLabel.setText(text);
+    }
+
+    // =========================================================================
+    // Semantic Colored Button Component
+    // =========================================================================
+
+    private enum ButtonVariant {
+        PRIMARY(new Color(37, 99, 235), new Color(29, 78, 216)),    // Blue: Connect, Create, Roll
+        SUCCESS(new Color(22, 163, 74), new Color(21, 128, 61)),    // Green: Join, Bank & End Turn
+        SECONDARY(new Color(71, 85, 105), new Color(51, 65, 85)),   // Slate: Refresh
+        DANGER(new Color(220, 38, 38), new Color(185, 28, 28));     // Red: Leave Room
+
+        final Color normalBg;
+        final Color hoverBg;
+
+        ButtonVariant(Color normalBg, Color hoverBg) {
+            this.normalBg = normalBg;
+            this.hoverBg = hoverBg;
+        }
+    }
+
+    private static class ActionButton extends JButton {
+        private final ButtonVariant variant;
+        private boolean hovered = false;
+
+        ActionButton(String text, ButtonVariant variant) {
+            super(text);
+            this.variant = variant;
+            setFont(new Font("SansSerif", Font.BOLD, 13));
+            setForeground(Color.WHITE);
+            setFocusPainted(false);
+            setContentAreaFilled(false);
+            setBorderPainted(false);
+            setOpaque(false);
+            setBorder(new EmptyBorder(9, 18, 9, 18));
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+
+            addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseEntered(MouseEvent e) {
+                    hovered = true;
+                    repaint();
+                }
+
+                @Override
+                public void mouseExited(MouseEvent e) {
+                    hovered = false;
+                    repaint();
+                }
+            });
+        }
+
+        @Override
+        public void setEnabled(boolean enabled) {
+            super.setEnabled(enabled);
+            setCursor(enabled
+                    ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
+                    : Cursor.getDefaultCursor());
+            repaint();
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            Graphics2D g2 = (Graphics2D) g.create();
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+
+            if (!isEnabled()) {
+                g2.setColor(new Color(226, 232, 240));
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
+                g2.setColor(new Color(203, 213, 225));
+                g2.drawRoundRect(0, 0, getWidth() - 1, getHeight() - 1, 10, 10);
+                setForeground(new Color(148, 163, 184));
+            } else {
+                g2.setColor(hovered ? variant.hoverBg : variant.normalBg);
+                g2.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
+                setForeground(Color.WHITE);
+            }
+
+            g2.dispose();
+            super.paintComponent(g);
+        }
     }
 }

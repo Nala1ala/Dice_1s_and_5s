@@ -24,7 +24,7 @@
                 <configuration>
                     <archive>
                         <manifest>
-                            <mainClass>cz.diceClient.DiceClient</mainClass>
+                            <mainClass>cz.diceClient.Main</mainClass>
                         </manifest>
                     </archive>
                 </configuration>

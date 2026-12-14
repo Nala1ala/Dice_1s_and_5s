@@ -8,6 +8,7 @@ import cz.diceClient.model.PlayerState;
 import cz.diceClient.model.RoomInfo;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Scanner;
 
 /** Command-line entry point and renderer for the dice game client. */
@@ -144,5 +145,15 @@ public class DiceClient implements GameListener {
     public synchronized void onServerError(int code, String message) {
         System.out.println("\n[SERVER ERROR " + code + "] " + message);
         System.out.print("> ");
+    }
+
+    @Override
+    public void onGameOver(int winnerId, List<PlayerInfo> finalStandings) {
+
+    }
+
+    @Override
+    public void onRollBusted(int playerId, String playerName, int[] dice) {
+
     }
 }
