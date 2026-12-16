@@ -66,8 +66,8 @@ public class GameController implements ServerConnection {
 
     public synchronized void createRoom(int capacity, int scoreLimit) {
         if (!requireState(PlayerState.LOBBY)) return;
-        this.pendingScoreLimit = capacity;
-        this.pendingCapacity = scoreLimit;
+        this.pendingScoreLimit = scoreLimit;
+        this.pendingCapacity = capacity;
         logger.writeLogMessage("Requesting room creation (capacity " + capacity + ", score limit " + scoreLimit + ")", LogLevel.INFO);
         network.send(MessageProcessor.createMessage("CREATE_ROOM_REQ", new String[] { String.valueOf(capacity), String.valueOf(scoreLimit) }));
     }
@@ -277,6 +277,9 @@ public class GameController implements ServerConnection {
                 int turnScore = Integer.parseInt(msg.arg(2));
                 boolean busted = "TRUE".equalsIgnoreCase(msg.arg(3));
 
+                boolean wasHotDice = gameState.areAllDiceLocked();
+                boolean isPassive = (rollerId != gameState.getMyPlayerId());
+
                 gameState.setActivePlayerId(rollerId);
                 gameState.setDice(rolled);
                 gameState.setCurrentTurnScore(turnScore);
@@ -284,6 +287,9 @@ public class GameController implements ServerConnection {
                 logger.writeLogMessage("Player " + rollerId + " rolled dice; turn score is " + turnScore + (busted ? " (bust)" : ""), LogLevel.INFO);
 
                 // Synchronize locked dice after another player's roll or a hot-dice roll.
+                if (busted || wasHotDice || isPassive) {
+                    gameState.unlockAllDice();
+                }
                 if (busted) {
                     for (int i = 0; i < 6; i++) gameState.setLockedDie(i, false);
                     PlayerInfo roller = gameState.getRoomPlayersMap().get(rollerId);

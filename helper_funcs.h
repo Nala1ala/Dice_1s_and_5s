@@ -10,6 +10,8 @@ bool is_busted(int counts[7]);
 int current_score(int counts[7], bool *hot_dice);
 int game_over(ServerContext *ctx, Room *room, int winner);
 int change_turn(ServerContext *ctx, Room *room, int current_player);
+void handle_short_disconnect(ServerContext *ctx, Player *p);
+void handle_long_disconnect(ServerContext *ctx, Player *p);
 int handle_error(ServerContext *ctx, Player *player, char *error_msg);
 
 #endif

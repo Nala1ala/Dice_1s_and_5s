@@ -679,9 +679,9 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
             send(this_player->socket, msg, strlen(msg), 0);
 
             memset(pl, 0, 256);
-            snprintf(pl, sizeof(pl), "%d|%s", player->id, disconnect_str[RECONNECTED]);
+            snprintf(pl, sizeof(pl), "%d|%s", this_player->id, disconnect_str[RECONNECTED]);
             msg = build_message(MSG_PLAYER_STATUS, pl);
-            broadcast_to_room(ctx, player->room_id, msg);
+            broadcast_to_room(ctx, this_player->room_id, msg);
             log_message(ctx, "Player reconnected to an active game.", LOG_INFO);
 
             return ERR_NONE;

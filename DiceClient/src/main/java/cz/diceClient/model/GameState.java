@@ -137,4 +137,17 @@ public class GameState {
         }
         return sb.toString();
     }
+
+    public boolean areAllDiceLocked() {
+        for (boolean locked : lockedDice) {
+            if (!locked) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public void unlockAllDice() {
+        Arrays.fill(this.lockedDice, false);
+    }
 }
