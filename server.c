@@ -31,7 +31,7 @@ void handle_sigint(int sig) {
 /* Split a newline-delimited message into its command and optional payload. */
 int parse_message_type(const char *message, MessageType *type, char *payload) {
     char *delimiter = strchr(message, '|');
-    int type_length;
+    size_t type_length;
 
     if (delimiter) {
         type_length = delimiter - message;

@@ -51,7 +51,7 @@ void log_message(ServerContext *ctx, const char *message, int level) {
         return;
     }
 
-    if (level < ctx->log_level) {
+    if (level < (int)(ctx->log_level)) {
         return;
     }
 

@@ -106,7 +106,7 @@ Room *new_room(int id, int capacity, int score_limit) {
 // Generate a fixed-length uppercase key for reconnecting a player.
 char *generate_session_key() {
   static char key[32];
-  for (int i = 0; i < sizeof(key) - 1; i++) {
+  for (size_t i = 0; i < sizeof(key) - 1; i++) {
     key[i] = 'A' + (rand() % 26);
   }
   key[sizeof(key) - 1] = '\0';

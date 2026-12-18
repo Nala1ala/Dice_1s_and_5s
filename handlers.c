@@ -49,7 +49,7 @@ int handle_connect_req(ServerContext *ctx, Player *player, const char *payload) 
         return ERR_INVALID_MESSAGE;
     }
 
-    for (int i = 0; i < strlen(payload); i++) {
+    for (size_t i = 0; i < strlen(payload); i++) {
         if (!isalnum(payload[i])) {
             snprintf(pl, sizeof(pl), "%d|Invalid username", ERR_INVALID_MESSAGE);
             handle_error(ctx, player, pl);
@@ -57,7 +57,7 @@ int handle_connect_req(ServerContext *ctx, Player *player, const char *payload) 
         }
     }
 
-    int name_length = strlen(payload);
+    size_t name_length = strlen(payload);
     name_length = (name_length > sizeof(player->username) - 1) ? sizeof(player->username) - 1 : name_length;
     memset(player->username, 0, sizeof(player->username));
     strncpy(player->username, payload, name_length);
@@ -80,6 +80,7 @@ int handle_disconnect_req(ServerContext *ctx, Player *player, const char *payloa
     if (process_client_event(ctx, player, EV_DISCONNECT_REQ) != ERR_NONE) {
         return ERR_INVALID_TRANSITION;
     }
+    payload = payload;
 
     if (player->socket > 0) {
        char *msg = build_message(MSG_DISCONNECT_OK, "");
@@ -266,6 +267,7 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
 
 // Remove the player from their room and destroy it if it becomes empty.
 int handle_leave_room_req(ServerContext *ctx, Player *player, const char *payload) {
+    payload = payload;
     int err = process_client_event(ctx, player, EV_LEAVE_ROOM_REQ);
     if (err != ERR_NONE) return err;
 
@@ -312,6 +314,7 @@ int handle_leave_room_req(ServerContext *ctx, Player *player, const char *payloa
 
 // Return a delimiter-separated description of every existing room.
 int handle_list_rooms_req(ServerContext *ctx, Player *player, const char *payload) {
+    payload = payload;
     int err = process_client_event(ctx, player, EV_LIST_ROOMS_REQ);
     if (err != ERR_NONE) return err;
 
@@ -476,7 +479,6 @@ int handle_roll_dice_req(ServerContext *ctx, Player *player, const char *payload
 // Bank the turn's points, reset the dice, then end the game or pass the turn.
 int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload) {
     char pl[256];
-    char *msg;
     
     if (strlen(payload) != 6) {
         snprintf(pl, sizeof(pl), "%d|Invalid dice mask", ERR_INVALID_MESSAGE);
@@ -521,7 +523,6 @@ int handle_end_turn_req(ServerContext *ctx, Player *player, const char *payload)
     }
 
     bool hot_dice = false;
-    bool busted = false;
     int score = current_score(counts, &hot_dice);
     player->round_score += score;
 
@@ -706,6 +707,8 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
 
 // Respond to PING with PONG
 int handle_ping_req(ServerContext *ctx, Player *player, const char *payload) {
+    payload = payload;
+    ctx = ctx;
     char *msg = build_message(MSG_PONG, ""); 
     send(player->socket, msg, strlen(msg), 0);
     return ERR_NONE;
