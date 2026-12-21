@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <ctype.h>  // isalnum
+#include <errno.h>
 
 CommandDefinition command_table[] = {
     [MSG_CONNECT_REQ] = { "CONNECT_REQ", true, handle_connect_req },
@@ -200,21 +201,44 @@ int handle_create_room_req(ServerContext *ctx, Player *player, const char *paylo
 
 // Validate the room ID, add the player, and start a full room.
 int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload) {
-    int room_id;
-    char *end;
-    room_id = strtol(payload, &end, 10);
-    char *msg;
+    if (player->state != ST_LOBBY) {
+        return process_client_event(ctx, player, EV_JOIN_ROOM_REQ);
+    }
 
-    if (*end != '\0') {
+    if (payload[0] == '\0' || isspace((unsigned char)payload[0]) || payload[0] == '+') {
         char pl[256];
         snprintf(pl, sizeof(pl), "%d|Invalid room ID", ERR_INVALID_MESSAGE);
+        char *msg = build_message(MSG_ERROR, pl);
+        if (msg) send(player->socket, msg, strlen(msg), 0);
+        return ERR_INVALID_MESSAGE;
+    }
+
+    long parsed_id;
+    char *end;
+    parsed_id = strtol(payload, &end, 10);
+    char *msg;
+    
+    if (errno == ERANGE || end == payload || *end != '\0') {
+        char pl[256];
+        snprintf(pl, sizeof(pl), "%d|Invalid room ID", ERR_INVALID_MESSAGE);
+        char *msg = build_message(MSG_ERROR, pl);
+        if (msg) send(player->socket, msg, strlen(msg), 0);
+        return ERR_INVALID_MESSAGE;
+    }
+
+    if (parsed_id <= 0 || parsed_id > ctx->max_rooms) {
+        char pl[256];
+        snprintf(pl, sizeof(pl), "%d|Invalid room number", ERR_INVALID_MESSAGE);
         msg = build_message(MSG_ERROR, pl);
 
         send(player->socket, msg, strlen(msg), 0);
         return ERR_INVALID_MESSAGE;
     }
 
-    if (room_id <= 0 || room_id > ctx->max_rooms) {
+    int room_id = (int)parsed_id;
+    Room *room = ctx->rooms[room_id - 1];
+
+    if (!room) {
         char pl[256];
         snprintf(pl, sizeof(pl), "%d|Room not found", ERR_ROOM_NOT_FOUND);
         msg = build_message(MSG_ERROR, pl);
@@ -223,7 +247,6 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
         return ERR_ROOM_NOT_FOUND;
     }
 
-    Room *room = ctx->rooms[room_id - 1];
     int idx_in_room = find_empty_slot_in_room(ctx, room);
 
     if (idx_in_room == -1) {
@@ -236,6 +259,7 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
     }
 
     // Claim the seat before changing the player's state and notifying them.
+    int prev_room_id = player->room_id;
     room->players[idx_in_room] = player;
     room->player_count++;
 
@@ -243,8 +267,6 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
 
     int err = process_client_event(ctx, player, EV_JOIN_ROOM_REQ);
     if (err == ERR_NONE) {
-        char pl[256];
-        snprintf(pl, sizeof(pl), "%d|%d", room->room_id, room->capacity);
         msg = build_message(MSG_JOIN_ROOM_OK, "");
         send(player->socket, msg, strlen(msg), 0);
         char log_text[96];
@@ -262,6 +284,9 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
         return ERR_NONE;
     }
 
+    room->players[idx_in_room] = NULL;
+    room->player_count--;
+    player->room_id = prev_room_id;
     return err;
 }
 
@@ -627,7 +652,9 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
 
     this_player->socket = player->socket;
     player->socket = -1;
-    remove_player_from_context(ctx, player);
+    player->state = ST_DISCONNECTED;
+    this_player->last_activity = time(NULL);
+    this_player->time_disconnected = 0;
 
     // Reapply the reconnect transition before restoring the player's session.
     int err = process_client_event(ctx, this_player, EV_RECONNECT_REQ);
@@ -637,9 +664,21 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
 
         // Restore the active turn and scores when reconnecting during a game.
         if (room && room->playing) {
-            if (room->active_player >= 0 && room->players[room->active_player] == this_player) {
+            Player *active = NULL;
+            for (int i = 0; i < room->capacity; i++) {
+                Player *p = room->players[i];
+                if (p && p->id == room->active_player) {
+                    active = p;
+                    break;
+                }
+            }
+
+            if (active == this_player) {
                 log_message(ctx, "Reconnected player restored to active game state.", LOG_INFO);
                 this_player->state = ST_PLAYER_ACTIVE;
+            } else {
+                log_message(ctx, "Reconnected player restored to passive game state.", LOG_INFO);
+                this_player->state = ST_PLAYER_PASSIVE;
             }
 
             char scores_buf[128] = {0};
@@ -649,34 +688,39 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
                 Player *p = room->players[i];
                 if(p && p->state != ST_DISCONNECTED) {
                     if(j > 0) j += snprintf(scores_buf + j, sizeof(scores_buf) - j, ",");
-                    j += snprintf(scores_buf + j, sizeof(scores_buf) - j, "%d:%d", p->id, p->score);
+                    int n = snprintf(scores_buf + j, sizeof(scores_buf) - j, "%d:%d", p->id, p->score);
+
+                    if (n > 0) {
+                        j = (n < (int)sizeof(scores_buf) - j) ? j + n : (int)sizeof(scores_buf) - 1;
+                    }
                 }
             }
 
             char dice_buf[64] = {0};
-            Player *active = room->players[room->active_player];
-
-            if (active->id == this_player->id) {
+            int active_id;
+            if (active != NULL) {
                 // Restore this player's saved dice and locked-dice state.
                 snprintf(dice_buf, sizeof(dice_buf), "%d|%d,%d,%d,%d,%d,%d|%d,%d,%d,%d,%d,%d",
-                        this_player->round_score,
-                        this_player->dice[0], this_player->dice[1], this_player->dice[2],
-                        this_player->dice[3], this_player->dice[4], this_player->dice[5],
-                        this_player->locked_dice[0], this_player->locked_dice[1], this_player->locked_dice[2],
-                        this_player->locked_dice[3], this_player->locked_dice[4], this_player->locked_dice[5]);
+                        active->round_score,
+                        active->dice[0], active->dice[1], active->dice[2],
+                        active->dice[3], active->dice[4], active->dice[5],
+                        active->locked_dice[0], active->locked_dice[1], active->locked_dice[2],
+                        active->locked_dice[3], active->locked_dice[4], active->locked_dice[5]);
+                active_id = active->id;
             } else {
                 // Another player is active, so no dice state needs restoring.
                 snprintf(dice_buf, sizeof(dice_buf), "0||"); 
+                active_id = -1;
             }
 
             char pl_l[512];
             snprintf(pl_l, sizeof(pl_l), "%d|%d|%s|%s",
                     room->score_limit,
-                    active->id,
+                    active_id,
                     scores_buf,
                     dice_buf);
 
-            char *msg = build_message(MSG_RECONNECT_OK, pl_l);
+            msg = build_message(MSG_RECONNECT_OK, pl_l);
             send(this_player->socket, msg, strlen(msg), 0);
 
             memset(pl, 0, 256);
@@ -689,6 +733,11 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
         } else {
             log_message(ctx, "Reconnected player restored to waiting-in-room state.", LOG_INFO);
             this_player->state = ST_WAITING_IN_ROOM;
+
+            memset(pl, 0, sizeof(pl));
+            snprintf(pl, sizeof(pl), "%d|%s", this_player->id, disconnect_str[RECONNECTED]);
+            msg = build_message(MSG_PLAYER_STATUS, pl);
+            broadcast_to_room(ctx, this_player->room_id, msg);
         }
     } else {
         log_message(ctx, "Reconnected player restored to lobby state.", LOG_INFO);
@@ -698,9 +747,6 @@ int handle_reconnect_req(ServerContext *ctx, Player *player, const char *payload
     snprintf(pl, sizeof(pl), "|||0||");
     msg = build_message(MSG_RECONNECT_OK, pl);
     send(this_player->socket, msg, strlen(msg), 0);
-
-    this_player->last_activity = time(NULL);
-    this_player->time_disconnected = time(NULL);
 
     return ERR_NONE;
 }

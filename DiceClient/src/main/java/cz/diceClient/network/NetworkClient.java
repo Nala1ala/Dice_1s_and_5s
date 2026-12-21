@@ -18,6 +18,8 @@ public class NetworkClient {
 
     private final ServerConnection listener;
     private Logger logger;
+    private final Object lifecycleLock = new Object();
+    private final Object writeLock = new Object();
     private final AtomicBoolean connected = new AtomicBoolean(false);
     private final AtomicLong lastPongTime = new AtomicLong(0);
 
@@ -37,32 +39,72 @@ public class NetworkClient {
             return;
         }
 
-        socket = new Socket();
-        socket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
-        logger.writeLogMessage("TCP socket established to " + host + ":" + port, LogLevel.DEBUG);
-
-        in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-        out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), false);
-
-        connected.set(true);
-        lastPongTime.set(System.currentTimeMillis());
-
-        startReaderThread();
-        startHeartbeat();
-
-        listener.onConnected();
-    }
-
-    public synchronized void send(String rawMessage) {
-        if (!connected.get() || out == null) {
+        Socket newSocket = new Socket();
+        BufferedReader newIn;
+        PrintWriter newOut;
+        try {
+            newSocket.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
+            logger.writeLogMessage("TCP socket established to " + host + ":" + port, LogLevel.DEBUG);
+            newIn = new BufferedReader(new InputStreamReader(newSocket.getInputStream(), StandardCharsets.UTF_8));
+            newOut = new PrintWriter(new OutputStreamWriter(newSocket.getOutputStream(), StandardCharsets.UTF_8), false);
+        } catch (IOException e) {
+            closeQuietly(newSocket);
+            throw e;
+        }
+        boolean alreadyConnected = false;
+        synchronized (lifecycleLock) {
+            if (connected.get()) {
+                alreadyConnected = true;
+            } else {
+                socket = newSocket;
+                in = newIn;
+                out = newOut;
+                connected.set(true);
+                lastPongTime.set(System.currentTimeMillis());
+            }
+        }
+        if (alreadyConnected) {
+            closeQuietly(newSocket);
             return;
         }
-        // Protocol messages are terminated by a newline.
-        out.print(rawMessage + "\n");
-        out.flush();
 
-        if (out.checkError()) {
-            disconnect("Socket write failed");
+        // Notify listener before starting the reader/heartbeat so onConnected()
+        // always precedes onMessageReceived() and onDisconnected().
+        listener.onConnected();
+
+        synchronized (lifecycleLock) {
+            if (!connected.get() || socket != newSocket) {
+                return;
+            }
+            startHeartbeatLocked(newSocket);
+            startReaderThreadLocked(newSocket, newIn);
+        }
+    }
+
+    public void send(String rawMessage) {
+        sendInternal(rawMessage, null);
+    }
+
+    private void sendInternal(String rawMessage, Socket expectedSocket) {
+        Socket currentSocket;
+        boolean writeFailed;
+        synchronized (writeLock) {
+            PrintWriter currentOut;
+            synchronized (lifecycleLock) {
+                if (!connected.get() || out == null || (expectedSocket != null && socket != expectedSocket)) {
+                    return;
+                }
+                currentOut = out;
+                currentSocket = socket;
+            }
+            // Protocol messages are terminated by a newline.
+            currentOut.print(rawMessage + "\n");
+            currentOut.flush();
+            writeFailed = currentOut.checkError();
+        }
+
+        if (writeFailed) {
+            disconnect("Socket write failed", currentSocket);
         }
     }
 
@@ -74,75 +116,102 @@ public class NetworkClient {
         return connected.get();
     }
 
-    private void startReaderThread() {
-        readerThread = new Thread(() -> {
+    private boolean isCurrentConnection(Socket connSocket) {
+        synchronized (lifecycleLock) {
+            return connected.get() && socket == connSocket;
+        }
+    }
+
+    private void startReaderThreadLocked(Socket connSocket, BufferedReader connIn) {
+        Thread thread = new Thread(() -> {
             try {
                 String line;
-                while (connected.get() && (line = readBoundedLine()) != null) {
+                while (isCurrentConnection(connSocket) && (line = readBoundedLine(connIn)) != null) {
                     if (line.isEmpty()) {
                         throw new IOException("Empty protocol line received");
+                    }
+                    if (!isCurrentConnection(connSocket)) {
+                        return;
                     }
                     // Any received message confirms that the connection is alive.
                     lastPongTime.set(System.currentTimeMillis());
                     listener.onMessageReceived(line);
                 }
-                if (connected.get()) {
-                    disconnect("Server terminated connection (EOF)");
-                }
+                disconnect("Server terminated connection (EOF)", connSocket);
             } catch (IOException e) {
-                if (connected.get()) {
-                    disconnect("Sudden disconnect: " + e.getMessage());
-                }
+                disconnect("Sudden disconnect: " + e.getMessage(), connSocket);
             }
         }, "Network-Reader-Thread");
-        readerThread.setDaemon(true);
-        readerThread.start();
+        thread.setDaemon(true);
+        thread.start();
     }
 
-    private void startHeartbeat() {
-        heartbeatExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+    private void startHeartbeatLocked(Socket connSocket) {
+        stopHeartbeatLocked();
+        ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "Heartbeat-Thread");
             t.setDaemon(true);
             return t;
         });
+        heartbeatExecutor = executor;
 
-        heartbeatExecutor.scheduleAtFixedRate(() -> {
-            if (!connected.get()) {
+        executor.scheduleAtFixedRate(() -> {
+            if (!isCurrentConnection(connSocket)) {
                 return;
             }
             long elapsed = System.currentTimeMillis() - lastPongTime.get();
             if (elapsed > PONG_TIMEOUT_MS) {
-                disconnect("Server not responding (PONG timeout)");
+                disconnect("Server not responding (PONG timeout)", connSocket);
                 return;
             }
-            send("PING");
+            sendInternal("PING", connSocket);
         }, PING_INTERVAL_SEC, PING_INTERVAL_SEC, TimeUnit.SECONDS);
     }
 
-    public void disconnect(String reason) {
-        // Only one caller performs cleanup and notifies the listener.
-        if (!connected.compareAndSet(true, false)) {
-            return;
-        }
-
+    private void stopHeartbeatLocked() {
         if (heartbeatExecutor != null) {
             heartbeatExecutor.shutdownNow();
+            heartbeatExecutor = null;
         }
-        try {
-            if (socket != null && !socket.isClosed()) {
-                socket.close();
+    }
+
+    public void disconnect(String reason) {
+        disconnect(reason, null);
+    }
+
+    private void disconnect(String reason, Socket expectedSocket) {
+        Socket socketToClose;
+        synchronized (lifecycleLock) {
+            if (!connected.get() || (expectedSocket != null && socket != expectedSocket)) {
+                return;
             }
-        } catch (IOException ignored) {
-            logger.writeLogMessage("Failed to close server socket: " + ignored.getMessage(), LogLevel.WARNING);
+            connected.set(false);
+            stopHeartbeatLocked();
+            socketToClose = socket;
+            socket = null;
+            in = null;
+            out = null;
         }
 
+        closeQuietly(socketToClose);
         listener.onDisconnected(reason);
     }
 
-    private String readBoundedLine() throws IOException {
+    private void closeQuietly(Socket s) {
+        if (s == null || s.isClosed()) {
+            return;
+        }
+        try {
+            s.close();
+        } catch (IOException ignored) {
+            logger.writeLogMessage("Failed to close server socket: " + ignored.getMessage(), LogLevel.WARNING);
+        }
+    }
+
+    private String readBoundedLine(BufferedReader reader) throws IOException {
         StringBuilder sb = new StringBuilder(128);
         int ch;
-        while ((ch = in.read()) != -1) {
+        while ((ch = reader.read()) != -1) {
             if (ch == '\n') {
                 return sb.toString();
             }

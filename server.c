@@ -34,15 +34,24 @@ int parse_message_type(const char *message, MessageType *type, char *payload) {
     size_t type_length;
 
     if (delimiter) {
-        type_length = delimiter - message;
-        snprintf(payload, 256, "%s", delimiter + 1);
+        type_length = (size_t)(delimiter - message);
+        const char *raw_payload = delimiter + 1;
+        size_t payload_length = strlen(raw_payload);
+
+        if (payload_length >= 256) {
+            return ERR_INVALID_MESSAGE; // Payload too long; do not truncate silently.
+        }
+       
+        snprintf(payload, payload_length + 1, "%s", raw_payload);
     } else {
         type_length = strlen(message);
         payload[0] = '\0'; // No payload was provided.
     }
     
     char type_str[64];
-    if (type_length >= sizeof(type_str)) type_length = sizeof(type_str) - 1;
+    if (type_length == 0 || type_length >= sizeof(type_str)) {
+        return ERR_INVALID_MESSAGE;
+    }
     strncpy(type_str, message, type_length);
     type_str[type_length] = '\0';
     
@@ -56,28 +65,40 @@ int parse_message_type(const char *message, MessageType *type, char *payload) {
     return ERR_INVALID_MESSAGE; // Unknown message type
 }
 
+static void reject_invalid_message(ServerContext *ctx, Player *player, int err_code, const char *reason) {
+    if (player->socket > 0) {
+        char msg[512];
+        int len = snprintf(msg, sizeof(msg), "%s|%d|%s\n",
+                           command_table[MSG_ERROR].command_str, err_code, reason);
+        if (len > 0 && (size_t)len < sizeof(msg)) {
+            send(player->socket, msg, (size_t)len, 0);
+        }
+    }
+
+    log_messagef(ctx, LOG_WARNING, "Invalid message from player %d: %s", player->id, reason);
+    handle_long_disconnect(ctx, player);
+}
+
 /* Validate the command and dispatch it to its registered request handler. */
 int handle_message(ServerContext *ctx, Player *player, const char *message) {
     MessageType type;
     char payload[256] = {0};
     
     if (parse_message_type(message, &type, payload) != 0) {
-        log_messagef(ctx, LOG_WARNING, "Player %d sent an unknown protocol message.", player->id);
         printf("ERROR: Unknown message type '%s'.\n", message);
+        reject_invalid_message(ctx, player, ERR_INVALID_MESSAGE, "Invalid or unknown message");
         return ERR_INVALID_MESSAGE; // Unknown message type
     }
 
     if (command_table[type].requires_payload && strlen(payload) == 0) {
-        log_messagef(ctx, LOG_WARNING, "Player %d sent %s without its required payload.",
-                     player->id, command_table[type].command_str);
         printf("ERROR: Message type '%s' requires a payload, but none was provided.\n", command_table[type].command_str);
+        reject_invalid_message(ctx, player, ERR_INVALID_MESSAGE, "Missing required payload");
         return ERR_INVALID_MESSAGE; // Payload required but not provided
     }
 
     if (command_table[type].handler_func == NULL) {
-        log_messagef(ctx, LOG_WARNING, "Player %d sent server-only message %s.",
-                     player->id, command_table[type].command_str);
         printf("ERROR: Message type '%s' is not allowed from the client.\n", command_table[type].command_str);
+        reject_invalid_message(ctx, player, ERR_INVALID_MESSAGE, "Message not allowed from client");
         return ERR_INVALID_MESSAGE; // Handler not implemented
     }
 
@@ -93,7 +114,7 @@ int receive_data(ServerContext *ctx, Player *player) {
     // Leave room for a null terminator so the buffer remains a C string.
     if (free_space <= 0) {
         log_messagef(ctx, LOG_ERROR, "Player %d exceeded the message buffer limit.", player->id);
-        printf("Critical error: Player message buffer overflow.\n");
+        printf("ERROR: Player message buffer overflow.\n");
         return -1; 
     }
 
@@ -116,34 +137,58 @@ int receive_data(ServerContext *ctx, Player *player) {
     return bytes_received;
 }
 
-char* extract_message(Player *player) {
-    // Locate the first complete, newline-terminated message.
-    char *newline_ptr = strchr(player->message_buffer, '\n');
-    
+char *extract_message(Player *player) {
+    // Stop processing queued messages if a handler already disconnected this player.
+    if (player->socket <= 0 || player->buffer_length <= 0) {
+        return NULL;
+    }
+
+    // Search raw buffered bytes so an embedded '\0' does not hide '\n'.
+    char *newline_ptr = memchr(player->message_buffer, '\n', (size_t)player->buffer_length);
     if (newline_ptr == NULL) {
         // Wait for more data when no complete message has arrived yet.
-        return NULL; 
+        return NULL;
     }
-    
-    // Replace the newline with a terminator to isolate this message.
-    *newline_ptr = '\0';
-    
-    // Return an independent copy while retaining any later messages.
-    char *extracted_msg = strdup(player->message_buffer);
-    
+
     // Include the newline when calculating how many buffered bytes to consume.
-    int message_size = (newline_ptr - player->message_buffer) + 1;
+    size_t raw_len = (size_t)(newline_ptr - player->message_buffer);
+    int message_size = (int)raw_len + 1;
     int remaining_bytes = player->buffer_length - message_size;
-    
+
+    char *extracted_msg = NULL;
+
+    // Reject frames containing embedded NUL bytes by returning an empty message
+    // so handle_message() sends ERROR and disconnects without changing main().
+    if (memchr(player->message_buffer, '\0', raw_len) != NULL) {
+        extracted_msg = malloc(1);
+        if (extracted_msg != NULL) {
+            extracted_msg[0] = '\0';
+        }
+    } else {
+        // Strip an optional trailing '\r' for CRLF line endings.
+        size_t copy_len = raw_len;
+        if (copy_len > 0 && player->message_buffer[copy_len - 1] == '\r') {
+            copy_len--;
+        }
+
+        extracted_msg = malloc(copy_len + 1);
+        if (extracted_msg != NULL) {
+            if (copy_len > 0) {
+                memcpy(extracted_msg, player->message_buffer, copy_len);
+            }
+            extracted_msg[copy_len] = '\0';
+        }
+    }
+
     // Preserve any following messages by moving them to the start of the buffer.
     if (remaining_bytes > 0) {
-        memmove(player->message_buffer, newline_ptr + 1, remaining_bytes);
+        memmove(player->message_buffer, newline_ptr + 1, (size_t)remaining_bytes);
     }
-    
+
     // Record the remaining data and restore the string terminator.
     player->buffer_length = remaining_bytes;
     player->message_buffer[player->buffer_length] = '\0';
-    
+
     return extracted_msg;
 }
 
@@ -161,6 +206,7 @@ Player* get_player_by_fd(ServerContext *ctx, int fd) {
 int main(int argc, char *argv[]) {
     char *bind_address = BIND_ADDRESS;
     int bind_port = BIND_PORT;
+    int max_players = 32, max_rooms = 8;
 
     if (argc >= 2) {
         bind_address = argv[1];
@@ -175,10 +221,30 @@ int main(int argc, char *argv[]) {
             return EXIT_FAILURE;
         }
     }
+    if (argc >= 4) {
+        char *endptr;
+        long players = strtol(argv[3], &endptr, 10);
+        if (*endptr == '\0' && players > 0 && players <= 64) {
+            max_players = (int)players;
+        } else {
+            fprintf(stderr, "Invalid player count: %s\n", argv[3]);
+            return EXIT_FAILURE;
+        }
+    }
+    if (argc >= 5) {
+        char *endptr;
+        long rooms = strtol(argv[4], &endptr, 10);
+        if (*endptr == '\0' && rooms > 0 && rooms <= 16) {
+            max_rooms = (int)rooms;
+        } else {
+            fprintf(stderr, "Invalid room count: %s\n", argv[4]);
+            return EXIT_FAILURE;
+        }
+    }
 
     signal(SIGINT, handle_sigint);
     signal(SIGPIPE, SIG_IGN);
-    int max_players = 32, max_rooms = 8;
+    
     srand(time(NULL) ^ getpid());
 
     ServerContext *ctx = new_server_context(max_players, max_rooms);

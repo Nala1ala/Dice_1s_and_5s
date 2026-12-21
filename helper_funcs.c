@@ -60,12 +60,12 @@ int game_start(ServerContext *ctx, Room *room) {
 
     char descs[256] = {0};
     int j = 0;
-    int first_player_id;
+    int first_player_id = -1;
 
     // Build the player list while assigning active and passive game states.
     for (int i = 0; i < room->capacity; i++) {
         Player *play = room->players[i];
-        if (play->state == ST_DISCONNECTED) continue;
+        if (!play || play->state == ST_DISCONNECTED) continue;
 
         j += (j == 0) ? snprintf(descs + j, sizeof(descs) - j, "%d:%s", play->id, play->username) : snprintf(descs + j, sizeof(descs) - j, ",%d:%s", play->id, play->username);
 
@@ -87,13 +87,19 @@ int game_start(ServerContext *ctx, Room *room) {
         }
     }
 
+    if (first_player_id == -1) {
+        room->playing = false;
+        return ERR_NONE;
+    }
+
+    room->playing = true;
+    room->active_player = first_player_id;
+
     char pl2[512];
     snprintf(pl2, sizeof(pl2), "%d|%s", first_player_id, descs);
     char *msg = build_message(MSG_START_GAME, pl2);
     broadcast_to_room(ctx, room->room_id, msg);
 
-    room->playing = true;
-    room->active_player = first_player_id;
     char log_text[128];
     snprintf(log_text, sizeof(log_text), "Game started in room %d; player %d has the first turn.",
              room->room_id, first_player_id);
@@ -228,9 +234,15 @@ int game_over(ServerContext *ctx, Room *room, int winner) {
     // Collect final scores before broadcasting the winner and results.
     for (int i = 0; i < room->capacity; i++) {
         Player *play = room->players[i];
-        if (play->state == ST_DISCONNECTED) continue;
+        if (!play || play->state == ST_DISCONNECTED) continue;
 
-        j += (j == 0) ? snprintf(scores + j, sizeof(scores) - j, "%d:%d", play->id, play->score) : snprintf(scores + j, sizeof(scores) - j, ",%d:%d", play->id, play->score);
+        if (j < (int)sizeof(scores) - 1) {
+            int n = snprintf(scores + j, sizeof(scores) - j,
+                             (j == 0) ? "%d:%d" : ",%d:%d", play->id, play->score);
+            if (n > 0) {
+                j = (n < (int)sizeof(scores) - j) ? j + n : (int)sizeof(scores) - 1;
+            }
+        }
     }
 
     snprintf(pl, sizeof(pl), "%d|%s", winner, scores);
@@ -240,6 +252,7 @@ int game_over(ServerContext *ctx, Room *room, int winner) {
     // Return connected players to the lobby and discard disconnected players.
     for (int i = 0; i < room->capacity; i++) {
         Player *p = room->players[i];
+        room->players[i] = NULL;
     
         // Reset players that still have a live connection.
         if (p != NULL && p->socket > 0 && p->state != ST_DISCONNECTED && p->state != ST_TEMPORARILY_DISCONNECTED) {
@@ -282,28 +295,22 @@ int change_turn(ServerContext *ctx, Room *room, int current_player) {
         j += (j == 0) ? snprintf(scores + j, sizeof(scores) - j, "%d:%d", play->id, play->score) : snprintf(scores + j, sizeof(scores) - j, ",%d:%d", play->id, play->score);
     }
 
+    int next_idx;
     if (player_idx == -1) {
-        // Fallback if the active player was already scrubbed from the array
-        int next_idx = find_next_active_player(room, 0); // Start searching from seat 0
-        if (next_idx == -1) {
-            return game_over(ctx, room, -1); // Or appropriate fallback winner ID
+        // Active player was already removed: pick the next eligible player without skipping them.
+        next_idx = find_next_active_player(room, 0);
+    } else {
+        Player *player = room->players[player_idx];
+        if (player != NULL && player->state != ST_DISCONNECTED && player->state != ST_TEMPORARILY_DISCONNECTED) {
+            int err = process_client_event(ctx, player, EV_CHANGE_TURN);
+            if (err != ERR_NONE) return err;
         }
-        
-        player_idx = next_idx; 
+        next_idx = find_next_active_player(room, player_idx);
     }
 
-    Player *player = room->players[player_idx];
-    int err;
-    if (player != NULL && player->state != ST_DISCONNECTED && player->state != ST_TEMPORARILY_DISCONNECTED) {
-        err = process_client_event(ctx, player, EV_CHANGE_TURN);
-        if (err != ERR_NONE) return err;
-    }
-
-    // Advance to the next eligible seat, or finish if nobody remains.
-    int next_idx = find_next_active_player(room, player_idx);
     if (next_idx == -1) {
         printf("No eligible players remain in room %d.\n", room->room_id);
-        err = game_over(ctx, room, current_player);
+        int err = game_over(ctx, room, current_player);
         return err;
     }
 
@@ -312,7 +319,7 @@ int change_turn(ServerContext *ctx, Room *room, int current_player) {
 
     snprintf(pl, sizeof(pl), "%d|%s", next_player->id, scores);
     char *msg = build_message(MSG_CHANGE_TURN, pl);
-    broadcast_to_room(ctx, player->room_id, msg);
+    broadcast_to_room(ctx, room->room_id, msg);
     
     if (next_player->state == ST_PLAYER_PASSIVE) {
         char log_text[96];

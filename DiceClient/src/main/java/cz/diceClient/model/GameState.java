@@ -150,4 +150,11 @@ public class GameState {
     public void unlockAllDice() {
         Arrays.fill(this.lockedDice, false);
     }
+
+    public void transitionTo(PlayerState target) {
+        if (!state.canTransition(target)) {
+            throw new IllegalStateException("Invalid transition from " + state + " to " + target);
+        }
+        this.state = target;
+    }
 }
