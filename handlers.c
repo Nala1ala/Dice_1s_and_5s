@@ -35,7 +35,7 @@ CommandDefinition command_table[] = {
     [MSG_ERROR] = { "ERROR", true, NULL },
     [MSG_PING] = { "PING", false, handle_ping_req },
     [MSG_PONG] = { "PONG", false, NULL },
-    [MSG_PLAYER_STATUS] = { "PLAYER_STATUS", false, NULL }
+    [MSG_PLAYER_STATUS] = { "PLAYER_STATUS", true, NULL }
 };
 
 // Validate and store the requested username before completing the handshake.
@@ -251,11 +251,11 @@ int handle_join_room_req(ServerContext *ctx, Player *player, const char *payload
 
     if (idx_in_room == -1) {
         char pl[256];
-        snprintf(pl, sizeof(pl), "%d|Room is full", ERR_GAME_ALREADY_STARTED);
+        snprintf(pl, sizeof(pl), "%d|Room is full", ERR_ROOM_FULL);
         msg = build_message(MSG_ERROR, pl);
 
         send(player->socket, msg, strlen(msg), 0);
-        return ERR_GAME_ALREADY_STARTED;
+        return ERR_ROOM_FULL;
     }
 
     // Claim the seat before changing the player's state and notifying them.

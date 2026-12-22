@@ -5,7 +5,6 @@
 #include <unistd.h>     // close
 #include <string.h>     // memset
 #include <sys/select.h> // select
-#include <sys/epoll.h>  // epoll_create1, epoll_ctl, epoll_even
 #include <errno.h>
 #include <time.h>
 #include <signal.h>
@@ -85,7 +84,7 @@ int handle_message(ServerContext *ctx, Player *player, const char *message) {
     char payload[256] = {0};
     
     if (parse_message_type(message, &type, payload) != 0) {
-        printf("ERROR: Unknown message type '%s'.\n", message);
+        printf("ERROR: Unknown message type.\n");
         reject_invalid_message(ctx, player, ERR_INVALID_MESSAGE, "Invalid or unknown message");
         return ERR_INVALID_MESSAGE; // Unknown message type
     }
