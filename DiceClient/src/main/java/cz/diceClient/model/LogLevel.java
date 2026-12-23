@@ -1,5 +1,6 @@
 package cz.diceClient.model;
 
+/** Severity labels used to filter and format client log entries. */
 public enum LogLevel {
     DEBUG("DEBUG"),
     INFO ("INFO"),

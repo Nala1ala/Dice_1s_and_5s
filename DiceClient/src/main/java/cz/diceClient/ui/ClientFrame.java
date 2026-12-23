@@ -18,7 +18,11 @@ import java.awt.event.WindowEvent;
 import java.util.Comparator;
 import java.util.List;
 
-/** Main Swing window managing all client screens via CardLayout. */
+/**
+ * Main Swing window for the game client.
+ * Uses one CardLayout panel for login, lobby, waiting-room, and game screens.
+ * Network callbacks arrive from worker threads and are forwarded onto the EDT.
+ */
 public class ClientFrame extends JFrame implements GameListener {
     private static final String CARD_LOGIN = "LOGIN";
     private static final String CARD_LOBBY = "LOBBY";
@@ -59,13 +63,25 @@ public class ClientFrame extends JFrame implements GameListener {
     private final ActionButton rollButton = new ActionButton("Roll Dice", ButtonVariant.PRIMARY);
     private final ActionButton endTurnButton = new ActionButton("Bank & End Turn", ButtonVariant.SUCCESS);
 
-    // Tracks the last busted roll so players see it even after CHANGE_TURN resets the board
+    /*
+     * Track the last bust independently of GameState.
+     * CHANGE_TURN resets the live dice, but the UI briefly keeps the busted face values visible.
+     */
     private String lastBustMessage = null;
     private int[] lastBustedDice = null;
     private int currentActivePlayerId = -1;
 
     private volatile boolean exitingApplication = false;
 
+    /**
+     * Constructs the Swing window and creates the shared controller/listener.
+     * UI state is synchronized through {@link GameListener} callbacks on the EDT.
+     */
+    /**
+     * Creates the main frame, initializes the read-only scoreboard model, and builds all screens.
+     *
+     * @param logger shared file logger used for window and connection events
+     */
     public ClientFrame(Logger logger) {
         super("Dice Client");
         this.logger = logger;
@@ -82,6 +98,10 @@ public class ClientFrame extends JFrame implements GameListener {
         initializeFrame();
     }
 
+    /**
+     * Installs frame-level behavior and adds each screen to the central CardLayout.
+     * DO_NOTHING_ON_CLOSE deliberately routes window closure through handleWindowClose().
+     */
     private void initializeFrame() {
         setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         setSize(880, 650);
@@ -109,6 +129,7 @@ public class ClientFrame extends JFrame implements GameListener {
         cardLayout.show(mainCards, CARD_LOGIN);
     }
 
+    /** Builds the fixed application title and logged-in player header. */
     private JPanel buildHeaderBar() {
         JPanel header = new JPanel(new BorderLayout());
         header.setBackground(new Color(30, 41, 59));
@@ -126,6 +147,7 @@ public class ClientFrame extends JFrame implements GameListener {
         return header;
     }
 
+    /** Builds the persistent footer where informational and error messages are displayed. */
     private JPanel buildStatusBar() {
         JPanel footer = new JPanel(new BorderLayout());
         footer.setBackground(new Color(241, 245, 249));
@@ -142,6 +164,7 @@ public class ClientFrame extends JFrame implements GameListener {
     // 1. Login Screen
     // =========================================================================
 
+    /** Builds the login fields and submits a connection using both button and Enter-key actions. */
     private JPanel buildLoginPanel() {
         JPanel wrapper = new JPanel(new GridBagLayout());
         JPanel card = new JPanel(new GridBagLayout());
@@ -194,7 +217,12 @@ public class ClientFrame extends JFrame implements GameListener {
         return wrapper;
     }
 
+    /**
+     * Validates login fields and starts the network login action.
+     * The protocol cannot accept separator characters in usernames, so they are rejected here first.
+     */
     private void submitLogin() {
+        // Validate UI-only fields before the controller opens a socket or sends CONNECT_REQ.
         String host = hostField.getText().trim();
         String portStr = portField.getText().trim();
         String username = usernameField.getText().trim();
@@ -228,6 +256,7 @@ public class ClientFrame extends JFrame implements GameListener {
     // 2. Lobby Screen & Create Room Form
     // =========================================================================
 
+    /** Builds lobby controls and the scrollable room-list container. */
     private JPanel buildLobbyPanel() {
         JPanel panel = new JPanel(new BorderLayout(12, 12));
         panel.setBorder(new EmptyBorder(16, 20, 16, 20));
@@ -258,6 +287,10 @@ public class ClientFrame extends JFrame implements GameListener {
         return panel;
     }
 
+    /**
+     * Opens a bounded room creation dialog.
+     * Spinner limits keep generated protocol values within the server's supported ranges.
+     */
     private void openCreateRoomDialog() {
         JSpinner capacitySpinner = new JSpinner(new SpinnerNumberModel(2, 2, 6, 1));
         JSpinner scoreLimitSpinner = new JSpinner(new SpinnerNumberModel(2000, 500, 20000, 500));
@@ -283,6 +316,10 @@ public class ClientFrame extends JFrame implements GameListener {
         }
     }
 
+    /**
+     * Rebuilds the lobby room rows from the latest server snapshot.
+     * Rooms already playing or with no free seat are shown but their Join buttons are disabled.
+     */
     private void refreshRoomsList(List<RoomInfo> rooms) {
         roomsListPanel.removeAll();
 
@@ -331,6 +368,7 @@ public class ClientFrame extends JFrame implements GameListener {
     // 3. Waiting Room Screen
     // =========================================================================
 
+    /** Builds the waiting-room summary and player list, plus the Leave Room action. */
     private JPanel buildWaitingPanel() {
         JPanel panel = new JPanel(new BorderLayout(12, 12));
         panel.setBorder(new EmptyBorder(24, 32, 24, 32));
@@ -365,6 +403,10 @@ public class ClientFrame extends JFrame implements GameListener {
     // 4-7. Active & Passive Game Board Screen
     // =========================================================================
 
+    /**
+     * Builds the shared active/passive game view.
+     * Cell renderers derive turn and disconnect colors from rendered table values.
+     */
     private JPanel buildGamePanel() {
         JPanel panel = new JPanel(new BorderLayout(14, 14));
         panel.setBorder(new EmptyBorder(16, 20, 16, 20));
@@ -441,6 +483,7 @@ public class ClientFrame extends JFrame implements GameListener {
         diceHeaderPanel.add(turnScoreLabel);
         diceSection.add(diceHeaderPanel, BorderLayout.NORTH);
 
+        // The fixed six-die row is wired once; later rolls only update each button's rendered state.
         JPanel diceRow = new JPanel(new FlowLayout(FlowLayout.CENTER, 12, 10));
         for (int i = 0; i < 6; i++) {
             final int dieIndex = i;
@@ -465,6 +508,10 @@ public class ClientFrame extends JFrame implements GameListener {
         return panel;
     }
 
+    /**
+     * Applies consistent table typography and disables row selection and column reordering.
+     * It is shared by the live scoreboard and final standings table.
+     */
     private void styleTable(JTable table) {
         table.setRowHeight(34);
         table.setFont(new Font("SansSerif", Font.PLAIN, 14));
@@ -495,15 +542,21 @@ public class ClientFrame extends JFrame implements GameListener {
     // GameListener Callbacks (Always dispatched onto the Swing EDT)
     // =========================================================================
 
+    /**
+     * Posts state-driven card and component updates onto the Swing Event Dispatch Thread.
+     * All Swing mutations are kept inside invokeLater even if a network thread calls this method.
+     */
     @Override
     public void onStateUpdated(GameState state) {
         SwingUtilities.invokeLater(() -> {
+            // A completed clean disconnect is allowed to finish frame disposal once the state reaches DISCONNECTED.
             if (exitingApplication && state.getState() == PlayerState.DISCONNECTED) {
                 dispose();
                 System.exit(0);
                 return;
             }
 
+            // The header is derived from session identity rather than from the current room state.
             if (state.getMyPlayerId() >= 0 && state.getMyUsername() != null) {
                 playerHeaderLabel.setText(String.format("Logged in as: %s (ID %d)",
                         state.getMyUsername(), state.getMyPlayerId()));
@@ -533,6 +586,7 @@ public class ClientFrame extends JFrame implements GameListener {
                     cardLayout.show(mainCards, CARD_GAME);
                 }
                 case RECONNECTING -> {
+                    // Preserve the current window while disabling turn actions during session recovery.
                     showErrorBanner("Connection lost. Attempting to reconnect to server...");
                     rollButton.setEnabled(false);
                     endTurnButton.setEnabled(false);
@@ -541,6 +595,7 @@ public class ClientFrame extends JFrame implements GameListener {
         });
     }
 
+    /** Posts a server error banner onto the Swing Event Dispatch Thread. */
     @Override
     public void onServerError(int errorCode, String message) {
         SwingUtilities.invokeLater(() -> {
@@ -550,11 +605,16 @@ public class ClientFrame extends JFrame implements GameListener {
         });
     }
 
+    /** Posts an informational status banner onto the Swing Event Dispatch Thread. */
     @Override
     public void onInfoMessage(String message) {
         SwingUtilities.invokeLater(() -> showInfoBanner(message));
     }
 
+    /**
+     * Stores bust feedback until the next board update paints the dice and alert.
+     * The original rolled values are retained because CHANGE_TURN may already contain zeros.
+     */
     @Override
     public void onRollBusted(int playerId, String playerName, int[] dice) {
         SwingUtilities.invokeLater(() -> {
@@ -563,6 +623,7 @@ public class ClientFrame extends JFrame implements GameListener {
         });
     }
 
+    /** Clears transient bust feedback and shows final standings as a modal dialog. */
     @Override
     public void onGameOver(int winnerId, List<PlayerInfo> finalStandings) {
         SwingUtilities.invokeLater(() -> {
@@ -575,12 +636,17 @@ public class ClientFrame extends JFrame implements GameListener {
     // View Synchronization Helpers
     // =========================================================================
 
+    /**
+     * Clears transient bust display state without changing live dice or turn data.
+     * This is used for room changes and normal state transitions.
+     */
     private void clearBustState() {
         lastBustMessage = null;
         lastBustedDice = null;
         bustAlertLabel.setVisible(false);
     }
 
+    /** Synchronizes labels and player entries for the pre-game waiting room. */
     private void updateWaitingRoomView(GameState state) {
         waitingRoomTitleLabel.setText(String.format("Waiting Room #%d (Target Score: %d)",
                 state.getRoomId(), state.getScoreLimit()));
@@ -600,6 +666,10 @@ public class ClientFrame extends JFrame implements GameListener {
         }
     }
 
+    /**
+     * Synchronizes the complete active/passive game view from one immutable snapshot.
+     * It also derives roll completion and button availability, which are UI concerns.
+     */
     private void updateGameView(GameState state) {
         boolean isMyTurn = state.getState() == PlayerState.PLAYING_ACTIVE;
         this.currentActivePlayerId = state.getActivePlayerId();
@@ -632,6 +702,8 @@ public class ClientFrame extends JFrame implements GameListener {
         }
 
         // Check whether the current active player has already rolled in this turn
+        // Detect whether the current turn has rolled at least once from the die values.
+        // A value of zero represents an unrolled die.
         int[] dice = state.getDice();
         boolean[] locked = state.getLockedDice();
         boolean hasRolledThisTurn = false;
@@ -647,6 +719,7 @@ public class ClientFrame extends JFrame implements GameListener {
             clearBustState();
         }
 
+        // A previous bust remains visible only until a subsequent valid roll has occurred.
         boolean showingPreviousBust = !hasRolledThisTurn && lastBustedDice != null;
         int[] displayedDice = showingPreviousBust ? lastBustedDice : dice;
         boolean showBustedStyle = state.isLastRollBusted() || showingPreviousBust;
@@ -669,12 +742,18 @@ public class ClientFrame extends JFrame implements GameListener {
             );
         }
 
+        // Button availability is intentionally more restrictive than active-player state:
+        // Roll is possible after a roll, while End requires a positive turn score.
         turnScoreLabel.setText("Current turn score: " + state.getCurrentTurnScore());
 
         rollButton.setEnabled(isMyTurn);
         endTurnButton.setEnabled(isMyTurn && hasRolledThisTurn && state.getCurrentTurnScore() > 0);
     }
 
+    /**
+     * Builds and shows a ranked final standings table.
+     * The supplied standings list is sorted in place so the winner is not duplicated as separate state.
+     */
     private void showGameOverDialog(int winnerId, List<PlayerInfo> finalStandings) {
         finalStandings.sort(Comparator.comparingInt(PlayerInfo::totalScore).reversed());
 
@@ -746,6 +825,10 @@ public class ClientFrame extends JFrame implements GameListener {
         );
     }
 
+    /**
+     * Starts a clean disconnect and allows a short grace period for the server confirmation.
+     * The timer remains a process-level fallback even if the socket callback never arrives.
+     */
     private void handleWindowClose() {
         logger.writeLogMessage("Application window closing; initiating clean disconnect", LogLevel.INFO);
         exitingApplication = true;
@@ -759,11 +842,13 @@ public class ClientFrame extends JFrame implements GameListener {
         exitTimer.start();
     }
 
+    /** Updates the footer for an informational status without changing it to an error color. */
     private void showInfoBanner(String text) {
         statusBannerLabel.setForeground(new Color(30, 41, 59));
         statusBannerLabel.setText(text);
     }
 
+    /** Updates the footer as an error and emphasizes the message in red. */
     private void showErrorBanner(String text) {
         statusBannerLabel.setForeground(new Color(185, 28, 28));
         statusBannerLabel.setText(text);
@@ -773,6 +858,10 @@ public class ClientFrame extends JFrame implements GameListener {
     // Semantic Colored Button Component
     // =========================================================================
 
+    /**
+     * Semantic color variants for custom action buttons.
+     * Each variant supplies separate normal and hover background colors.
+     */
     private enum ButtonVariant {
         PRIMARY(new Color(37, 99, 235), new Color(29, 78, 216)),    // Blue: Connect, Create, Roll
         SUCCESS(new Color(22, 163, 74), new Color(21, 128, 61)),    // Green: Join, Bank & End Turn
@@ -788,6 +877,10 @@ public class ClientFrame extends JFrame implements GameListener {
         }
     }
 
+    /**
+     * A custom-painted Swing button with semantic colors and explicit enabled/disabled styling.
+     * paintComponent draws the background before the base JButton paints its text.
+     */
     private static class ActionButton extends JButton {
         private final ButtonVariant variant;
         private boolean hovered = false;

@@ -1,3 +1,8 @@
+/*
+ * Core server data module:
+ * defines state transitions and creates, formats, and releases shared server structures.
+ */
+
 #include "server_structs.h"
 #include "helper_funcs.h"
 #include "logger.h"

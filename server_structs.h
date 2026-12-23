@@ -156,13 +156,23 @@ typedef struct {
 
 extern CommandDefinition command_table[];
 
+/* Finds the next state for a state/event pair, or ST_NOT_ALLOWED. */
+int allowed_transition(State state, Event event);
+/* Applies a state event and rejects invalid state transitions. */
 int process_client_event(ServerContext *ctx, Player *player, Event event);
+/* Formats a newline-terminated protocol frame in a reusable static buffer. */
 char *build_message(MessageType type, const char *payload);
+/* Validates and allocates an initialized room. */
 Room *new_room(int id, int capacity, int score_limit);
+/* Allocates and initializes a connected player slot. */
 Player *new_player(int socket, int id);
+/* Allocates the server context and its player and room tables. */
 ServerContext *new_server_context(int max_players, int max_rooms);
+/* Detaches room occupants and releases the room allocation. */
 void destroy_room(ServerContext *ctx, int room_id);
+/* Removes a player from rooms and from the server context. */
 void remove_player_from_context(ServerContext *ctx, Player *player);
+/* Releases all rooms, players, log state, and context allocations. */
 void free_context(ServerContext **context);
 
 #endif

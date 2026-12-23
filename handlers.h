@@ -3,7 +3,7 @@
 
 #include "server_structs.h"
 
-/* Handle client requests and return ERR_NONE or the corresponding error code. */
+/* Protocol request handlers; each returns ERR_NONE or the specific validation/error code. */
 int handle_connect_req(ServerContext *ctx, Player *player, const char *payload);
 int handle_disconnect_req(ServerContext *ctx, Player *player, const char *payload);
 int handle_create_room_req(ServerContext *ctx, Player *player, const char *payload);

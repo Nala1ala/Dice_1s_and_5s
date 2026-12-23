@@ -3,7 +3,10 @@ package cz.diceClient.model;
 import java.util.EnumSet;
 import java.util.Set;
 
-/** Connection and gameplay states used by the client state machine. */
+/**
+ * Connection and gameplay states used by the client state machine.
+ * Allowed transitions are explicit so invalid server or UI state changes are rejected.
+ */
 public enum PlayerState {
     DISCONNECTED,
     CONNECTED,
@@ -13,6 +16,7 @@ public enum PlayerState {
     PLAYING_PASSIVE,
     RECONNECTING;
 
+    /** Returns the states that this state may transition to under client rules. */
     public Set<PlayerState> allowedNextStates() {
         return switch (this) {
             case DISCONNECTED -> EnumSet.of(CONNECTED);
@@ -31,14 +35,17 @@ public enum PlayerState {
         };
     }
 
+    /** Reports whether a direct transition to the supplied state is permitted. */
     public boolean canTransition(PlayerState target) {
         return target != null && allowedNextStates().contains(target);
     }
 
+    /** Reports whether this state represents a room before or during play. */
     public boolean isInRoom() {
         return this == WAITING_IN_ROOM || this == PLAYING_ACTIVE || this == PLAYING_PASSIVE;
     }
 
+    /** Reports whether the player is currently an active or passive game participant. */
     public boolean isPlaying() {
         return this == PLAYING_ACTIVE || this == PLAYING_PASSIVE;
     }

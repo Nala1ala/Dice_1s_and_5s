@@ -1,3 +1,8 @@
+/*
+ * File and severity logger used by the server.
+ * All log entries are UTF-8 text with a timestamp and severity prefix.
+ */
+
 #include "logger.h"
 #include <stdio.h>
 #include <stdlib.h>

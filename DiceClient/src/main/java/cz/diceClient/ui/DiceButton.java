@@ -3,12 +3,20 @@ package cz.diceClient.ui;
 import javax.swing.*;
 import java.awt.*;
 
-/** Custom button rendering a six-sided die with pips, unrolled state, lock highlight, and bust state. */
+/**
+ * Paints a die face and its current interaction state without relying on platform button styling.
+ * A zero value represents a die that has not been rolled in the current turn.
+ */
 public class DiceButton extends JButton {
     private int value = 0;
     private boolean locked = false;
     private boolean busted = false;
 
+    /**
+     * Creates a die button with the fixed board size and human-readable die number.
+     *
+     * @param index zero-based die index used only for the tooltip
+     */
     public DiceButton(int index) {
         setPreferredSize(new Dimension(92, 108));
         setFocusPainted(false);
@@ -17,6 +25,7 @@ public class DiceButton extends JButton {
         setToolTipText("Die #" + (index + 1));
     }
 
+    /** Replaces the displayed die state and derives whether the user may select it. */
     public void updateDie(int value, boolean locked, boolean interactive, boolean busted) {
         this.value = value;
         this.locked = locked;
@@ -86,6 +95,7 @@ public class DiceButton extends JButton {
         g2.dispose();
     }
 
+    /** Places the standard pip pattern for faces one through six within the die bounds. */
     private void drawPips(Graphics2D g2, int x, int y, int size, int val) {
         if (busted) {
             g2.setColor(new Color(185, 28, 28));
@@ -123,6 +133,7 @@ public class DiceButton extends JButton {
         }
     }
 
+    /** Centers a label by its measured pixel width rather than character count. */
     private void drawCenteredText(Graphics2D g2, String text, int centerX, int baselineY) {
         FontMetrics fm = g2.getFontMetrics();
         g2.drawString(text, centerX - fm.stringWidth(text) / 2, baselineY);

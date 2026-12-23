@@ -5,8 +5,16 @@ import cz.diceClient.ui.ClientFrame;
 
 import javax.swing.*;
 
-/** Application entry point launching the Farkle Swing GUI client. */
+/**
+ * Application entry point for the Farkle Swing GUI client.
+ * Initializes logging and creates Swing components on the Event Dispatch Thread.
+ */
 public class Main {
+    /**
+     * Configures the client logger and starts the Swing application.
+     *
+     * @param args command-line arguments; {@code --debug} enables debug logging
+     */
     public static void main(String[] args) {
         Logger logger = new Logger();
         boolean debug = hasArg(args, "--debug");
@@ -26,6 +34,7 @@ public class Main {
         });
     }
 
+    /** Checks command-line flags without requiring a particular letter case. */
     private static boolean hasArg(String[] args, String target) {
         for (String arg : args) {
             if (target.equalsIgnoreCase(arg)) {

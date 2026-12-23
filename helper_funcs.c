@@ -1,3 +1,8 @@
+/*
+ * Shared game and connection helpers:
+ * implements turn changes, room broadcasts, scoring helpers, and disconnect handling.
+ */
+
 #include "helper_funcs.h"
 #include "logger.h"
 

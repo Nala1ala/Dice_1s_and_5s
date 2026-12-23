@@ -9,7 +9,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
-/** Manages the TCP connection, message reader, and heartbeat lifecycle. */
+/**
+ * Owns the TCP socket and its reader and heartbeat tasks.
+ * Socket identity checks prevent callbacks from an old connection affecting a replacement.
+ */
 public class NetworkClient {
     private static final int CONNECT_TIMEOUT_MS = 5000;
     private static final long PING_INTERVAL_SEC = 15;
@@ -29,11 +32,18 @@ public class NetworkClient {
     private Thread readerThread;
     private ScheduledExecutorService heartbeatExecutor;
 
+    /**
+     * Creates a network coordinator without opening a socket.
+     *
+     * @param listener callback owner for connection and protocol events
+     * @param logger synchronized application logger
+     */
     public NetworkClient(ServerConnection listener, Logger logger) {
         this.listener = listener;
         this.logger = logger;
     }
 
+    /** Opens the socket and starts background tasks only after notifying the listener. */
     public void connect(String host, int port) throws IOException {
         if (connected.get()) {
             return;
@@ -81,11 +91,13 @@ public class NetworkClient {
         }
     }
 
+    /** Sends one protocol message over the current connection. */
     public void send(String rawMessage) {
         sendInternal(rawMessage, null);
     }
 
     private void sendInternal(String rawMessage, Socket expectedSocket) {
+        // Serialize writes so PING and user actions cannot interleave individual protocol frames.
         Socket currentSocket;
         boolean writeFailed;
         synchronized (writeLock) {
@@ -112,6 +124,7 @@ public class NetworkClient {
         lastPongTime.set(System.currentTimeMillis());
     }
 
+    /** Reports whether a socket is currently marked as connected. */
     public boolean isConnected() {
         return connected.get();
     }
@@ -122,6 +135,10 @@ public class NetworkClient {
         }
     }
 
+    /**
+     * Starts the bounded reader loop for one accepted socket.
+     * The socket identity check prevents an old reader from closing a replacement connection.
+     */
     private void startReaderThreadLocked(Socket connSocket, BufferedReader connIn) {
         Thread thread = new Thread(() -> {
             try {
@@ -146,6 +163,10 @@ public class NetworkClient {
         thread.start();
     }
 
+    /**
+     * Starts periodic PING transmission and PONG timeout checking.
+     * Any received protocol frame refreshes the same activity timestamp.
+     */
     private void startHeartbeatLocked(Socket connSocket) {
         stopHeartbeatLocked();
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -175,6 +196,11 @@ public class NetworkClient {
         }
     }
 
+    /**
+     * Closes the active socket and notifies the controller.
+     *
+     * @param reason human-readable disconnect reason shown by the UI
+     */
     public void disconnect(String reason) {
         disconnect(reason, null);
     }
@@ -208,6 +234,7 @@ public class NetworkClient {
         }
     }
 
+    /** Reads one newline-terminated protocol line and enforces the wire input limits. */
     private String readBoundedLine(BufferedReader reader) throws IOException {
         StringBuilder sb = new StringBuilder(128);
         int ch;
@@ -218,7 +245,7 @@ public class NetworkClient {
             if (ch == '\r') {
                 continue;
             }
-            // Zakáže nulové bajty a netisknutelné ASCII řídicí znaky
+            // Reject NUL bytes and non-printable ASCII control characters.
             if (ch < 0x20 || ch == 0x7F) {
                 throw new IOException("Invalid control character: 0x" + Integer.toHexString(ch));
             }
@@ -228,7 +255,7 @@ public class NetworkClient {
             sb.append((char) ch);
         }
 
-        // Stream skončil uprostřed rozčtené zprávy bez ukončovacího '\n'
+        // The stream ended in the middle of a frame without a terminating '\n'.
         if (sb.length() > 0) {
             throw new IOException("Truncated message before EOF");
         }

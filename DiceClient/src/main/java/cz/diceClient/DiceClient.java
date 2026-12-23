@@ -11,20 +11,31 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Scanner;
 
-/** Command-line entry point and renderer for the dice game client. */
+/**
+ * Command-line entry point and text renderer for the dice game client.
+ * The controller owns protocol and state behavior; this class only translates commands
+ * and displays {@link GameState} snapshots.
+ */
 public class DiceClient implements GameListener {
     private final GameController controller;
     private Logger logger;
 
+    /** Creates a fresh CLI controller and associates it with a new log file. */
     public DiceClient() {
         this.logger = new Logger();
         this.controller = new GameController(this, logger);
     }
 
+    /**
+     * Starts the interactive command loop.
+     *
+     * @param args command-line arguments (currently unused)
+     */
     public static void main(String[] args) {
         new DiceClient().runCli();
     }
 
+    /** Reads commands until input ends or the user requests a clean exit. */
     private void runCli() {
         printHelp();
         try (Scanner scanner = new Scanner(System.in)) {
@@ -87,6 +98,7 @@ public class DiceClient implements GameListener {
         }
     }
 
+    /** Prints the supported command syntax and corresponding actions. */
     private void printHelp() {
         System.out.println("""
                 Available commands:
@@ -102,6 +114,7 @@ public class DiceClient implements GameListener {
                 """);
     }
 
+    /** Renders the subset of state relevant to the current CLI screen. */
     @Override
     public synchronized void onStateUpdated(GameState state) {
         System.out.println("\n=== STATE: " + state.getState() + " ===");
@@ -147,11 +160,13 @@ public class DiceClient implements GameListener {
         System.out.print("> ");
     }
 
+    /** CLI game-over display is intentionally handled only by the Swing interface. */
     @Override
     public void onGameOver(int winnerId, List<PlayerInfo> finalStandings) {
 
     }
 
+    /** CLI bust details are printed through the next state snapshot. */
     @Override
     public void onRollBusted(int playerId, String playerName, int[] dice) {
 

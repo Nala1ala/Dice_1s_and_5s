@@ -1,3 +1,9 @@
+/*
+ * Main server module:
+ * owns the socket event loop, receives newline-delimited protocol frames,
+ * dispatches client requests, and performs activity and reconnection timeouts.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <arpa/inet.h>  // inet_pton, htons, struct sockaddr_in
@@ -21,9 +27,9 @@
 
 volatile sig_atomic_t keep_running = 1;
 
-/* Called when server is forcibly stopped */
+/* Stops the event loop after SIGINT without interrupting work with a second signal handler. */
 void handle_sigint(int sig) {
-    (void)sig; // Silence compilator warnings
+    (void)sig; // Silence compiler warnings.
     keep_running = 0;
 }
 
@@ -136,6 +142,7 @@ int receive_data(ServerContext *ctx, Player *player) {
     return bytes_received;
 }
 
+/* Extracts one complete newline-terminated frame and preserves bytes that follow it. */
 char *extract_message(Player *player) {
     // Stop processing queued messages if a handler already disconnected this player.
     if (player->socket <= 0 || player->buffer_length <= 0) {

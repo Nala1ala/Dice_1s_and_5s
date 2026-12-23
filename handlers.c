@@ -1,3 +1,8 @@
+/*
+ * Protocol request handlers:
+ * validates client requests and applies room, turn, and reconnection operations.
+ */
+
 #include "handlers.h"
 #include "helper_funcs.h"
 #include "logger.h"

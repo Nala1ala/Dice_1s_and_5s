@@ -37,6 +37,12 @@ public class GameController implements ServerConnection {
     private volatile boolean awaitingReconnect = false;
     private boolean disconnectHandled = false;
 
+    /**
+     * Creates the protocol controller and its backing network and state objects.
+     *
+     * @param uiListener UI callback implementation
+     * @param logger shared file logger
+     */
     public GameController(GameListener uiListener, Logger logger) {
         this.uiListener = uiListener;
         this.gameState = new GameState();
@@ -48,6 +54,10 @@ public class GameController implements ServerConnection {
     // High-level actions called by the UI without exposing protocol details.
     // =========================================================================
 
+    /**
+     * Starts or reuses the network connection and sends the login request.
+     * Login/username parsing and server validation remain separate concerns.
+     */
     public synchronized void connectAndLogin(String host, int port, String username) {
         this.serverHost = host;
         this.serverPort = port;
@@ -70,6 +80,7 @@ public class GameController implements ServerConnection {
         }
     }
 
+    /** Validates the lobby state and requests room creation with the supplied settings. */
     public synchronized void createRoom(int capacity, int scoreLimit) {
         if (!requireState(PlayerState.LOBBY)) return;
         this.pendingScoreLimit = scoreLimit;
@@ -78,6 +89,7 @@ public class GameController implements ServerConnection {
         network.send(MessageProcessor.createMessage("CREATE_ROOM_REQ", new String[] { String.valueOf(capacity), String.valueOf(scoreLimit) }));
     }
 
+    /** Stores lobby room metadata and requests entry into the selected room. */
     public synchronized void joinRoom(int roomId) {
         if (!requireState(PlayerState.LOBBY)) return;
         this.pendingRoomId = roomId;
@@ -95,6 +107,7 @@ public class GameController implements ServerConnection {
         network.send(MessageProcessor.createMessage("JOIN_ROOM_REQ", new String[] { String.valueOf(roomId) }));
     }
 
+    /** Requests a room leave if the client currently belongs to a room. */
     public synchronized void leaveRoom() {
         if (!gameState.getState().isInRoom()) {
             uiListener.onInfoMessage("You are not in a room.");
@@ -104,6 +117,7 @@ public class GameController implements ServerConnection {
         logger.writeLogMessage("Requesting to leave room " + gameState.getRoomId(), LogLevel.INFO);
     }
 
+    /** Toggles one rolled die for the active player and updates the UI immediately. */
     public synchronized void toggleDieSelection(int index) {
         if (!requireState(PlayerState.PLAYING_ACTIVE)) return;
         gameState.toggleLockDie(index);
@@ -111,6 +125,7 @@ public class GameController implements ServerConnection {
         uiListener.onStateUpdated(gameState);
     }
 
+    /** Sends the current six-character lock/roll mask to the server. */
     public synchronized void rollDice() {
         if (!requireState(PlayerState.PLAYING_ACTIVE)) return;
         String mask = gameState.buildDiceMask();
@@ -118,6 +133,7 @@ public class GameController implements ServerConnection {
         logger.writeLogMessage("Player " + gameState.getMyPlayerId() + " requested a dice roll", LogLevel.INFO);
     }
 
+    /** Sends the selected lock mask to bank points and end the active player's turn. */
     public synchronized void bankAndEndTurn() {
         if (!requireState(PlayerState.PLAYING_ACTIVE)) return;
         String mask = gameState.buildDiceMask();
@@ -125,11 +141,16 @@ public class GameController implements ServerConnection {
         logger.writeLogMessage("Player " + gameState.getMyPlayerId() + " requested to bank and end the turn", LogLevel.INFO);
     }
 
+    /** Requests a refreshed lobby room list. */
     public synchronized void requestRoomList() {
         if (!requireState(PlayerState.LOBBY)) return;
         network.send(MessageProcessor.createMessage("LIST_ROOMS_REQ", new String[]{}));
     }
 
+    /**
+     * Disconnects cleanly without starting automatic reconnection.
+     * The server confirmation or socket callback completes local cleanup.
+     */
     public synchronized void disconnectCleanly() {
         logger.writeLogMessage("Disconnecting from server at user request", LogLevel.INFO);
         manualDisconnect = true;
@@ -149,6 +170,7 @@ public class GameController implements ServerConnection {
     // Events received from the network layer (NetworkClient).
     // =========================================================================
 
+    /** Handles a successful TCP connection and decides whether to recover or send a new login. */
     @Override
     public synchronized void onConnected() {
         disconnectHandled = false;
@@ -173,6 +195,7 @@ public class GameController implements ServerConnection {
         this.invalidMessageCount = 0;
     }
 
+    /** Decodes and dispatches one server frame; malformed numeric or state-dependent frames are counted. */
     @Override
     public synchronized void onMessageReceived(String rawLine) {
         Message msg = MessageProcessor.process(rawLine);
@@ -194,6 +217,7 @@ public class GameController implements ServerConnection {
         }
     }
 
+    /** Starts session recovery unless the disconnect is manual or no usable session key exists. */
     @Override
     public synchronized void onDisconnected(String reason) {
         awaitingReconnect = false;
@@ -566,6 +590,7 @@ public class GameController implements ServerConnection {
     // =========================================================================
 
     private void enterRoom(int roomId, int scoreLimit, int capacity) {
+        // Entering a room creates a single local player entry; START_GAME replaces/adds the full roster.
         gameState.setRoomId(roomId);
         gameState.setScoreLimit(scoreLimit);
         gameState.setCapacity(capacity);
@@ -619,12 +644,17 @@ public class GameController implements ServerConnection {
     }
 
     private void stopReconnectLoop() {
+        // Stop and discard the executor so a later reconnect attempt starts with a fresh counter.
         if (reconnectExecutor != null) {
             reconnectExecutor.shutdownNow();
             reconnectExecutor = null;
         }
     }
 
+    /**
+     * Enforces a single allowed UI action state before sending a user request.
+     * The server is still responsible for validating protocol state after the request arrives.
+     */
     private boolean requireState(PlayerState expected) {
         if (gameState.getState() != expected) {
             logger.writeLogMessage("Action rejected in player state " + gameState.getState() + "; expected " + expected, LogLevel.WARNING);
@@ -634,6 +664,10 @@ public class GameController implements ServerConnection {
         return true;
     }
 
+    /**
+     * Parses a normal rolled-dice response.
+     * This format requires cast values in the range 1-6 and is not used for recovery zeros.
+     */
     private int[] parseDiceArray(String csv) {
         String[] parts = csv.split(",");
         int[] result = new int[6];
@@ -648,6 +682,7 @@ public class GameController implements ServerConnection {
         return result;
     }
 
+    /** Converts comma-separated room summaries into immutable lobby records. */
     private List<RoomInfo> parseRoomList(String csv) {
         List<RoomInfo> result = new ArrayList<>();
         if (csv == null || csv.isBlank()) {
@@ -667,6 +702,10 @@ public class GameController implements ServerConnection {
         return result;
     }
 
+    /**
+     * Applies ID-to-score entries received during turn changes and reconnect recovery.
+     * Unknown players are created with a generic name until a full player description arrives.
+     */
     private void parsePlayerScores(String csv) {
         if (csv == null || csv.isBlank()) return;
         for (String entry : csv.split(",")) {
@@ -684,6 +723,7 @@ public class GameController implements ServerConnection {
         }
     }
 
+    /** Applies ID-to-username entries to the room player map, preserving existing scores. */
     private void parsePlayerDescriptions(String csv) {
         if (csv == null || csv.isBlank()) return;
         for (String entry : csv.split(",")) {
@@ -698,6 +738,10 @@ public class GameController implements ServerConnection {
         }
     }
 
+    /**
+     * Restores lock selections from a comma-separated reconnect payload.
+     * The protocol uses {@code 0} for unlocked and any nonzero value for locked.
+     */
     private void parseDiceStates(String csv) {
         String[] states = csv.split(",");
         for (int i = 0; i < Math.min(6, states.length); i++) {
@@ -880,6 +924,8 @@ public class GameController implements ServerConnection {
     }
 
     private boolean isOutsideGamePayload(Message msg) {
+        // Lobby and waiting-room recovery uses only the round-score field at index 3.
+        // It may arrive with trailing arguments omitted or represented by empty fields.
         String[] args = msg.args();
         if (args.length == 0) {
             return true;
@@ -898,6 +944,10 @@ public class GameController implements ServerConnection {
         return true;
     }
 
+    /**
+     * Strictly validates reconnect score entries before any recovery state is committed.
+     * Duplicate IDs, malformed pairs, negative scores, and negative player IDs are rejected.
+     */
     private Set<Integer> validatePlayerScores(String raw) {
         String[] entries = raw.split(",", -1);
         Set<Integer> seenIds = new HashSet<>();
@@ -926,6 +976,10 @@ public class GameController implements ServerConnection {
         return seenIds;
     }
 
+    /**
+     * Parses an exactly sized numeric array and applies a caller-provided inclusive range.
+     * A failed value is logged and reported to the recovery caller as {@code null}.
+     */
     private int[] parseValidatedIntArray(String raw, int expectedLength, int min, int max, String label) {
         String[] parts = raw.split(",", -1);
         if (parts.length != expectedLength) {
@@ -949,6 +1003,10 @@ public class GameController implements ServerConnection {
         return values;
     }
 
+    /**
+     * Parses decimal integers without accepting signs, blanks, or alternate numeric formats.
+     * Returning {@code null} lets callers distinguish an invalid field from an integer zero.
+     */
     private Integer parseStrictInt(String raw) {
         if (raw == null || raw.isEmpty() || raw.startsWith("+")) {
             return null;
@@ -960,6 +1018,10 @@ public class GameController implements ServerConnection {
         }
     }
 
+    /**
+     * Throws for a server message that is impossible in the client's current state.
+     * This prevents out-of-state protocol frames from partially changing the UI or game model.
+     */
     private void requireServerState(PlayerState... allowedStates) {
         PlayerState current = gameState.getState();
         for (PlayerState allowed : allowedStates) {
@@ -972,6 +1034,10 @@ public class GameController implements ServerConnection {
         );
     }
 
+    /**
+     * Strictly parses a unique ID-to-username list, as used by START_GAME.
+     * Malformed entries, negative IDs, empty names, and duplicate IDs are rejected.
+     */
     private Map<Integer, String> parseValidatedPlayerDescriptions(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -991,6 +1057,11 @@ public class GameController implements ServerConnection {
         return players;
     }
 
+    /**
+     * Counts malformed server messages.
+     * After a small retryable threshold, the controller closes the connection instead of
+     * allowing repeated invalid frames to corrupt or freeze the current UI state.
+     */
     private synchronized void handleProtocolViolation(String reason) {
         invalidMessageCount++;
         logger.writeLogMessage("Invalid server message (" + invalidMessageCount + "/" + MAX_INVALID_MESSAGES + "): " + reason, LogLevel.ERROR);
@@ -1007,6 +1078,10 @@ public class GameController implements ServerConnection {
         uiListener.onStateUpdated(gameState);
     }
 
+    /**
+     * Closes the network socket without allowing the disconnect callback to start reconnection.
+     * This is used for protocol violations, server errors, and explicit logout cleanup.
+     */
     private void closeConnectionWithoutCallback(String reason) {
         // Suppress the synchronous or racing onDisconnected callback while closing.
         manualDisconnect = true;

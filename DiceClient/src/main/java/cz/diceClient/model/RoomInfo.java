@@ -1,6 +1,14 @@
 package cz.diceClient.model;
 
-/** Summary of a room available to join from the lobby. */
+/**
+ * Immutable lobby summary; it does not contain the room's full player state.
+ *
+ * @param roomId stable server room identifier
+ * @param capacity maximum player seats
+ * @param playerCount currently occupied seats
+ * @param scoreLimit target score for the match
+ * @param playing whether the room has already started
+ */
 public record RoomInfo(
         int roomId,
         int capacity,

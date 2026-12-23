@@ -2,12 +2,13 @@ package cz.diceClient.protocol;
 
 /** Encodes and decodes the delimiter-separated wire protocol. */
 public final class MessageProcessor {
-    private static String DELIMITER = "|";
-    private static  String DELIMITER_REGEX = "\\|";
+    private static final String DELIMITER = "|";
+    private static final String DELIMITER_REGEX = "\\|";
 
     private MessageProcessor() {
     }
 
+    /** Parses one wire line while preserving empty trailing arguments. */
     public static Message process(String rawMessage) {
         if (rawMessage == null || rawMessage.isBlank()) {
             return null;
@@ -21,6 +22,7 @@ public final class MessageProcessor {
         return new Message(type, args);
     }
 
+    /** Joins a message type and arguments using the protocol delimiter. */
     public static String createMessage(String type, String[] args) {
         if (args == null || args.length == 0) {
             return type;
